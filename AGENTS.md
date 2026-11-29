@@ -15,6 +15,25 @@ You are working on **ZeroOne**, an offline Windows desktop planner (ToDo kanban,
 5. **Never commit personal data:** names, emails, absolute user paths, the SQLite database, exported backups, screenshots. Commits must use a GitHub *noreply* author email. `.designs/`, `.tmp/` and `graphify-out/` are private and git-ignored; keep them that way.
 6. **Don't run the GUI app to "preview" it** unless the user asks. Verify with `cargo check` and `cargo test`, then tell the user the command to run (`cargo run`).
 
+## Codebase navigation: graphify
+
+This project uses [graphify](https://github.com/safishamsi/graphify) to keep a knowledge graph of the code (modules, types, call relationships, communities). Use it to orient yourself before large or cross-cutting changes instead of reading every file.
+
+1. **Check whether it is available:** run `graphify --help`. Claude Code users may also have the `/graphify` skill.
+2. **If it is available:**
+   - If `graphify-out/graph.json` doesn't exist yet, build it with `graphify update .` (code only, no LLM or API key needed).
+   - Before changing something, query it: `graphify query "<question>"`, `graphify explain "<Symbol>"`, `graphify path "<A>" "<B>"`. Read `graphify-out/GRAPH_REPORT.md` for the big picture.
+   - After code changes, refresh it with `graphify update .`.
+   - `graphify-out/` is git-ignored. Never commit it.
+3. **If it is not available,** don't install it yourself. Tell the human owner it's recommended and give them these steps, then continue without it:
+   ```powershell
+   # needs Python's `uv` (or use `pipx install graphifyy`)
+   uv tool install graphifyy
+   graphify install --platform claude   # optional: adds the /graphify skill to Claude Code
+   graphify update .                     # build the graph for this repo
+   ```
+   For other agents, `graphify install --platform <name>` supports e.g. `codex`, `cursor`, `gemini`, `aider`. See `graphify --help`.
+
 ## Verify every change
 
 ```powershell
