@@ -1,0 +1,70 @@
+# AGENTS.md: instructions for AI coding agents
+
+You are working on **ZeroOne**, an offline Windows desktop planner (ToDo kanban, Reminders, Pomodoro) written in Rust with GPUI via GPUI Kit. Read this whole file before making changes. Human-facing guidelines are in [`CONTRIBUTING.md`](CONTRIBUTING.md); this file is the authoritative rule set for agents.
+
+## Hard rules
+
+1. **No network access in the app.** Never add HTTP clients, telemetry, crash reporting, update checks, cloud sync or accounts.
+2. **Design first.** Do not invent or restyle UI on your own. If a task needs UI that isn't specified, ask the user for the design (or propose one and wait for approval) before writing code.
+3. **Theme:**
+   - Obsidian-dark only. Never add a light theme or theme switching.
+   - Accent `#8A5CF5`. Red is never a theme or accent color; the only red is the *Urgent* priority dot.
+   - Bahnschrift, square corners (no rounded containers), native title bar.
+   - Use the palette constants in `src/ui/theme.rs`.
+4. **Ask before outward-facing actions.** Do not push, open PRs, create releases, or delete branches unless the user explicitly asks.
+5. **Never commit personal data:** names, emails, absolute user paths, the SQLite database, exported backups, screenshots. Commits must use a GitHub *noreply* author email. `.designs/`, `.tmp/` and `graphify-out/` are private and git-ignored; keep them that way.
+6. **Don't run the GUI app to "preview" it** unless the user asks. Verify with `cargo check` and `cargo test`, then tell the user the command to run (`cargo run`).
+
+## Verify every change
+
+```powershell
+cargo check   # must produce zero warnings
+cargo test    # all tests must pass
+```
+
+Report results honestly. If you couldn't verify something visually, say so.
+
+## Architecture
+
+| Path | Responsibility |
+|---|---|
+| `src/model.rs` | Plain data types (`Todo`, `Subtask`, `Reminder`, `Settings`, …) and pure helpers (time parsing, recurrence) |
+| `src/db.rs` | SQLite schema, migrations (`SCHEMA_VERSION`), CRUD, `apply_backup` |
+| `src/export.rs` | Versioned JSON backup (`BACKUP_SCHEMA_VERSION`) |
+| `src/store.rs` | `Store` entity: single source of truth, scheduler tick (timer, reminders, tray) |
+| `src/pomodoro.rs` | Pure Pomodoro state machine |
+| `src/assets.rs` | Icon asset source (`ExtraIcons`) |
+| `src/platform/` | Windows integration: toasts, tray, autostart, single instance |
+| `src/ui/` | Views: `root`, `todos_view`, `task_modal`, `reminders_view`, `pomodoro_view`, `settings_view`, shared `calendar`, `theme` |
+
+Views observe the `Store` and mutate it only through `Store` methods. Keep business logic out of views when it can live in `model`/`store` with a unit test.
+
+## GPUI / GPUI Kit pitfalls (learned the hard way)
+
+- **Duplicate style refinements panic.** Calling `.hover(…)` twice on one element crashes with `hover style already set`. Merge into a single `.hover(|s| s.a().b())`. The same applies to `.active(…)`.
+- **Icons outside the default set render blank, silently.** Add every new `IconName::X` to `ExtraIcons` in `src/assets.rs`. The test `every_icon_used_in_source_is_bundled` enforces this.
+- **Stock `Button` / `Switch` ignore the theme** (e.g. white text on white). Build controls with `div`/`h_flex` in the app style. See `button()` / `switch()` in `settings_view.rs` and the helpers in `ui/mod.rs`.
+- **Name clash:** GPUI exports its own `Priority`. In files that glob-import `gpui_kit::*`, import `crate::model::Priority` explicitly.
+- **`#[test]` clash:** `use super::*` in a module that glob-imports `gpui_kit::*` pulls in GPUI's `test` macro. In test modules, import the specific items you need.
+- **Overlays:** dropdowns inside a modal must use `deferred(…).with_priority(n)` with `n` higher than the modal overlay (2), or they draw behind it.
+- **Rust 2024 `impl Trait` capture:** helper fns that return `impl IntoElement` and take `cx` keep `cx` borrowed. Return `AnyElement` when the result is stored before more `cx` use.
+
+## Data rules
+
+- Schema changes: add a `if version < N` block in `Db::migrate`, bump `SCHEMA_VERSION`, and add a test that migrates an older database (see `migrates_v1_todos`).
+- Backup changes: bump `BACKUP_SCHEMA_VERSION`, keep `Backup::normalized` able to upgrade older files, add an import test (see `imports_v1_backup`).
+- Timestamps are Unix seconds (UTC); convert to local time only for display. Task dates are `NaiveDate`, times are minutes after midnight.
+
+## Behavior rules worth preserving
+
+- Kanban cards sort by priority (Urgent → Relaxed), then time, then creation.
+- Checking the first subtask moves a *To Do* task to *In Progress*. Nothing ever moves a task to *Done* automatically.
+- Unfinished tasks from earlier days trigger a one-time carry-over prompt; "No" marks them `carry_declined`.
+- Weeks run Sunday → Saturday.
+- Closing the window hides to the tray when a tray icon exists.
+
+## Commits and PRs
+
+- Small, focused commits; imperative subject line; explain *why* in the body.
+- Fill in `.github/pull_request_template.md`.
+- Do not bypass hooks or force-push shared branches.
