@@ -84,10 +84,7 @@ impl Backup {
             bail!("This file is not a ZeroOne backup.");
         }
         if b.schema_version > BACKUP_SCHEMA_VERSION {
-            bail!(
-                "Backup was made by a newer ZeroOne (schema {}). Please update the app.",
-                b.schema_version
-            );
+            bail!("Backup was made by a newer ZeroOne (schema {}). Please update the app.", b.schema_version);
         }
         Ok(b)
     }

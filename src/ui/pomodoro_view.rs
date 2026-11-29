@@ -132,14 +132,10 @@ impl PomodoroView {
         for i in 0..every {
             let filled = i < done;
             let current = i == done && p.kind == PomodoroKind::Focus;
-            cycle = cycle.child(
-                div()
-                    .size(px(10.))
-                    .when(filled, |d| d.bg(c(th::ACCENT)))
-                    .when(!filled, |d| {
-                        d.border(px(1.5)).border_color(c(if current { th::ACCENT } else { th::BORDER }))
-                    }),
-            );
+            cycle =
+                cycle.child(div().size(px(10.)).when(filled, |d| d.bg(c(th::ACCENT))).when(!filled, |d| {
+                    d.border(px(1.5)).border_color(c(if current { th::ACCENT } else { th::BORDER }))
+                }));
         }
 
         let square_btn = |id: &'static str, icon: IconName, tip_muted: bool| {
@@ -195,9 +191,9 @@ impl PomodoroView {
                 h_flex()
                     .pt_2()
                     .gap(px(10.))
-                    .child(square_btn("pomo-reset", IconName::RotateCcw, true).on_click(cx.listener(
-                        |this, _: &ClickEvent, _, cx| this.store.update(cx, |s, cx| s.reset_timer(cx)),
-                    )))
+                    .child(square_btn("pomo-reset", IconName::RotateCcw, true).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.store.update(cx, |s, cx| s.reset_timer(cx))),
+                    ))
                     .child(
                         h_flex()
                             .id("pomo-toggle")
@@ -216,9 +212,9 @@ impl PomodoroView {
                                 this.store.update(cx, |s, cx| s.toggle_timer(cx))
                             })),
                     )
-                    .child(square_btn("pomo-skip", IconName::SkipForward, true).on_click(cx.listener(
-                        |this, _: &ClickEvent, _, cx| this.store.update(cx, |s, cx| s.skip_phase(cx)),
-                    ))),
+                    .child(square_btn("pomo-skip", IconName::SkipForward, true).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.store.update(cx, |s, cx| s.skip_phase(cx))),
+                    )),
             )
     }
 
@@ -348,9 +344,8 @@ impl PomodoroView {
             .shadow_lg()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_picker(cx)));
         if tasks.is_empty() {
-            list = list.child(
-                div().p_3().text_xs().text_color(c(th::TEXT_MUTED)).child("No unfinished tasks for today."),
-            );
+            list =
+                list.child(div().p_3().text_xs().text_color(c(th::TEXT_MUTED)).child("No unfinished tasks for today."));
         }
         for t in tasks {
             let selected = current.as_deref() == Some(t.id.as_str());
@@ -523,7 +518,14 @@ impl PomodoroView {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(self.stepper("st-focus", "Focus", st.focus_minutes, (1, 180), |s, v| s.focus_minutes = v, cx))
+                    .child(self.stepper(
+                        "st-focus",
+                        "Focus",
+                        st.focus_minutes,
+                        (1, 180),
+                        |s, v| s.focus_minutes = v,
+                        cx,
+                    ))
                     .child(self.stepper(
                         "st-short",
                         "Short",

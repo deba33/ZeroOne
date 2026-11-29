@@ -55,9 +55,8 @@ impl TaskModal {
     pub fn new(existing: Option<&Todo>, date: NaiveDate, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let title_text = existing.map(|t| t.title.clone()).unwrap_or_default();
         let time_text = existing.and_then(|t| t.time_min).map(format_time_min).unwrap_or_default();
-        let title = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("What needs to be done?").default_value(title_text)
-        });
+        let title =
+            cx.new(|cx| InputState::new(window, cx).placeholder("What needs to be done?").default_value(title_text));
         let time = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("HH:MM")
@@ -68,9 +67,7 @@ impl TaskModal {
         title.update(cx, |i, cx| i.focus(window, cx));
 
         let existing_subs: Vec<(String, String, bool)> = existing
-            .map(|t| {
-                store(cx).read(cx).subtasks_of(&t.id).map(|s| (s.id.clone(), s.title.clone(), s.done)).collect()
-            })
+            .map(|t| store(cx).read(cx).subtasks_of(&t.id).map(|s| (s.id.clone(), s.title.clone(), s.done)).collect())
             .unwrap_or_default();
         let sub_rows = existing_subs
             .into_iter()
@@ -175,9 +172,7 @@ impl TaskModal {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .when(row.done, |d| {
-                                d.bg(c(th::ACCENT)).child(Icon::new(IconName::Check).size(px(11.)))
-                            })
+                            .when(row.done, |d| d.bg(c(th::ACCENT)).child(Icon::new(IconName::Check).size(px(11.))))
                             .when(!row.done, |d| d.border_1().border_color(c(th::TEXT_MUTED)))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 if let Some(r) = this.sub_rows.get_mut(i) {
@@ -222,14 +217,9 @@ impl TaskModal {
 
         v_flex()
             .gap_1p5()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .child(Self::field_label("Subtasks"))
-                    .when(total > 0, |d| {
-                        d.child(div().text_xs().text_color(c(th::TEXT_MUTED)).child(format!("{done}/{total} done")))
-                    }),
-            )
+            .child(h_flex().justify_between().child(Self::field_label("Subtasks")).when(total > 0, |d| {
+                d.child(div().text_xs().text_color(c(th::TEXT_MUTED)).child(format!("{done}/{total} done")))
+            }))
             .child(div().id("sub-scroll").max_h(px(190.)).overflow_y_scroll().child(list))
             .child(
                 Input::new(&self.new_sub)
@@ -283,9 +273,8 @@ impl TaskModal {
 
     fn toggle(&mut self, which: Dropdown, cx: &mut Context<Self>) {
         // The outside-click that just closed this list must not reopen it.
-        let just_closed = self
-            .last_closed
-            .is_some_and(|(d, at)| d == which && at.elapsed() < Duration::from_millis(250));
+        let just_closed =
+            self.last_closed.is_some_and(|(d, at)| d == which && at.elapsed() < Duration::from_millis(250));
         self.open = if self.open == Some(which) || just_closed { None } else { Some(which) };
         cx.notify();
     }
@@ -316,22 +305,24 @@ impl TaskModal {
 
     fn dropdown_list(&self, width: Pixels, rows: Vec<AnyElement>, cx: &mut Context<Self>) -> impl IntoElement {
         // Priority above the modal's own overlay layer (2), or the list is drawn behind it.
-        div().absolute().top(px(44.)).left_0().child(deferred(
-            anchored().snap_to_window_with_margin(px(8.)).child(
-                v_flex()
-                    .id("dropdown-list")
-                    .occlude()
-                    .w(width)
-                    .p_1()
-                    .bg(c(th::BG))
-                    .border_1()
-                    .border_color(c(th::BORDER))
-                    .shadow_lg()
-                    .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_dropdown(cx)))
-                    .children(rows),
-            ),
+        div().absolute().top(px(44.)).left_0().child(
+            deferred(
+                anchored().snap_to_window_with_margin(px(8.)).child(
+                    v_flex()
+                        .id("dropdown-list")
+                        .occlude()
+                        .w(width)
+                        .p_1()
+                        .bg(c(th::BG))
+                        .border_1()
+                        .border_color(c(th::BORDER))
+                        .shadow_lg()
+                        .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_dropdown(cx)))
+                        .children(rows),
+                ),
+            )
+            .with_priority(5),
         )
-        .with_priority(5))
     }
 
     fn option_row(id: SharedString, selected: bool) -> Stateful<Div> {
@@ -465,16 +456,12 @@ impl Render for TaskModal {
                     .gap_3()
                     .items_start()
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .gap_1p5()
-                            .child(Self::field_label("Time  (optional)"))
-                            .child(
-                                Input::new(&self.time)
-                                    .id("task-time")
-                                    .h(px(40.)) // same height as the Reminder dropdown
-                                    .prefix(Icon::new(IconName::Clock).size(px(15.)).text_color(c(th::TEXT_DIM))),
-                            ),
+                        v_flex().flex_1().gap_1p5().child(Self::field_label("Time  (optional)")).child(
+                            Input::new(&self.time)
+                                .id("task-time")
+                                .h(px(40.)) // same height as the Reminder dropdown
+                                .prefix(Icon::new(IconName::Clock).size(px(15.)).text_color(c(th::TEXT_DIM))),
+                        ),
                     )
                     .child(
                         v_flex()
@@ -490,9 +477,11 @@ impl Render for TaskModal {
                 h_flex()
                     .gap_2()
                     .pt_1()
-                    .child(div().flex_1().when_some(self.error.clone(), |d, e| {
-                        d.text_xs().text_color(c(0xE5302A)).child(e)
-                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .when_some(self.error.clone(), |d, e| d.text_xs().text_color(c(0xE5302A)).child(e)),
+                    )
                     .child(
                         dark_button("modal-cancel", "Cancel")
                             .bg(c(th::WORKSPACE))

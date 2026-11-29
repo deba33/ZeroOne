@@ -232,13 +232,9 @@ impl Db {
     // ---------- settings ----------
 
     pub fn load_settings(&self) -> Result<Settings> {
-        let json: Option<String> = self
-            .conn
-            .query_row("SELECT value FROM settings WHERE key='app'", [], |r| r.get(0))
-            .optional()?;
-        Ok(json
-            .and_then(|j| serde_json::from_str(&j).ok())
-            .unwrap_or_default())
+        let json: Option<String> =
+            self.conn.query_row("SELECT value FROM settings WHERE key='app'", [], |r| r.get(0)).optional()?;
+        Ok(json.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default())
     }
 
     pub fn save_settings(&self, s: &Settings) -> Result<()> {
@@ -268,9 +264,8 @@ impl Db {
             )?;
         }
         for t in &b.todos {
-            let existing: Option<i64> = tx
-                .query_row("SELECT updated_at FROM todos WHERE id=?1", [&t.id], |r| r.get(0))
-                .optional()?;
+            let existing: Option<i64> =
+                tx.query_row("SELECT updated_at FROM todos WHERE id=?1", [&t.id], |r| r.get(0)).optional()?;
             if existing.is_none_or(|u| t.updated_at >= u) {
                 upsert_todo(&tx, t)?;
             }
@@ -283,17 +278,15 @@ impl Db {
             if !parent_exists {
                 continue;
             }
-            let existing: Option<i64> = tx
-                .query_row("SELECT updated_at FROM subtasks WHERE id=?1", [&s.id], |r| r.get(0))
-                .optional()?;
+            let existing: Option<i64> =
+                tx.query_row("SELECT updated_at FROM subtasks WHERE id=?1", [&s.id], |r| r.get(0)).optional()?;
             if existing.is_none_or(|u| s.updated_at >= u) {
                 upsert_subtask(&tx, s)?;
             }
         }
         for r in &b.reminders {
-            let existing: Option<i64> = tx
-                .query_row("SELECT updated_at FROM reminders WHERE id=?1", [&r.id], |row| row.get(0))
-                .optional()?;
+            let existing: Option<i64> =
+                tx.query_row("SELECT updated_at FROM reminders WHERE id=?1", [&r.id], |row| row.get(0)).optional()?;
             if existing.is_none_or(|u| r.updated_at >= u) {
                 upsert_reminder(&tx, r)?;
             }
@@ -302,10 +295,8 @@ impl Db {
             // A session may point at a todo that no longer exists.
             let mut s = s.clone();
             if let Some(tid) = &s.todo_id {
-                let exists: bool = tx
-                    .query_row("SELECT 1 FROM todos WHERE id=?1", [tid], |_| Ok(true))
-                    .optional()?
-                    .unwrap_or(false);
+                let exists: bool =
+                    tx.query_row("SELECT 1 FROM todos WHERE id=?1", [tid], |_| Ok(true)).optional()?.unwrap_or(false);
                 if !exists {
                     s.todo_id = None;
                 }
@@ -405,10 +396,7 @@ fn upsert_reminder(conn: &Connection, r: &Reminder) -> Result<()> {
 }
 
 fn save_settings(conn: &Connection, s: &Settings) -> Result<()> {
-    conn.execute(
-        "INSERT OR REPLACE INTO settings (key,value) VALUES ('app', ?1)",
-        [serde_json::to_string(s)?],
-    )?;
+    conn.execute("INSERT OR REPLACE INTO settings (key,value) VALUES ('app', ?1)", [serde_json::to_string(s)?])?;
     Ok(())
 }
 

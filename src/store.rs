@@ -11,9 +11,12 @@ use gpui_kit::*;
 
 use crate::db::Db;
 use crate::export::Backup;
-use crate::model::*;
 use crate::model::Priority;
-use crate::platform::{autostart, notify, tray::{Tray, TrayAction}};
+use crate::model::*;
+use crate::platform::{
+    autostart, notify,
+    tray::{Tray, TrayAction},
+};
 use crate::pomodoro::{Pomodoro, TimerStatus, format_mmss};
 
 const TICK: Duration = Duration::from_millis(250);
@@ -346,8 +349,7 @@ impl Store {
 
     /// Tasks for one day and column, in board order.
     pub fn column(&self, date: NaiveDate, status: TaskStatus) -> Vec<Todo> {
-        let mut v: Vec<Todo> =
-            self.todos.iter().filter(|t| t.date == date && t.status == status).cloned().collect();
+        let mut v: Vec<Todo> = self.todos.iter().filter(|t| t.date == date && t.status == status).cloned().collect();
         v.sort_by(board_order);
         v
     }
@@ -393,11 +395,8 @@ impl Store {
     /// (title, done, order). Checking a subtask moves a To Do task to In Progress.
     pub fn save_subtasks(&mut self, todo_id: &str, drafts: Vec<SubtaskDraft>, cx: &mut Context<Self>) {
         let existing: Vec<Subtask> = self.subtasks_of(todo_id).cloned().collect();
-        let keep: std::collections::HashSet<&str> = drafts
-            .iter()
-            .filter(|d| !d.title.trim().is_empty())
-            .filter_map(|d| d.id.as_deref())
-            .collect();
+        let keep: std::collections::HashSet<&str> =
+            drafts.iter().filter(|d| !d.title.trim().is_empty()).filter_map(|d| d.id.as_deref()).collect();
         for s in existing.iter().filter(|s| !keep.contains(s.id.as_str())) {
             let r = self.db.delete_subtask(&s.id);
             self.report(r);
@@ -431,9 +430,8 @@ impl Store {
 
     pub fn edit_task(&mut self, id: &str, input: TaskInput, cx: &mut Context<Self>) {
         self.update_todo(id, cx, |t| {
-            let schedule_changed = t.date != input.date
-                || t.time_min != input.time_min
-                || t.reminder_offset != input.reminder_offset;
+            let schedule_changed =
+                t.date != input.date || t.time_min != input.time_min || t.reminder_offset != input.reminder_offset;
             t.title = input.title.trim().to_string();
             t.priority = input.priority as i64;
             t.date = input.date;
@@ -603,10 +601,7 @@ impl Store {
     pub fn add_reminder(&mut self, r: Reminder, cx: &mut Context<Self>) {
         let res = self.db.upsert_reminder(&r);
         if self.report(res).is_some() {
-            self.set_flash(format!(
-                "Reminder set for {}",
-                to_local(r.remind_at).format("%a %d %b, %H:%M")
-            ));
+            self.set_flash(format!("Reminder set for {}", to_local(r.remind_at).format("%a %d %b, %H:%M")));
         }
         self.reload();
         cx.notify();

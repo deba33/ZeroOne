@@ -63,7 +63,10 @@ mod tests {
             .iter()
             .filter(|name| {
                 let kebab = name.chars().enumerate().fold(String::new(), |mut s, (i, c)| {
-                    if i > 0 && (c.is_ascii_uppercase() || (c.is_ascii_digit() && !s.ends_with(|p: char| p.is_ascii_digit()))) {
+                    if i > 0
+                        && (c.is_ascii_uppercase()
+                            || (c.is_ascii_digit() && !s.ends_with(|p: char| p.is_ascii_digit())))
+                    {
                         s.push('-');
                     }
                     s.push(c.to_ascii_lowercase());

@@ -37,37 +37,33 @@ fn main() {
     };
     notify::register_app_id();
 
-    gpui_kit::application()
-        .with_assets(assets::AppAssets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            // Keep running in the tray after the window closes.
-            cx.set_quit_mode(QuitMode::Explicit);
+    gpui_kit::application().with_assets(assets::AppAssets).run(move |cx| {
+        gpui_kit::init(cx);
+        // Keep running in the tray after the window closes.
+        cx.set_quit_mode(QuitMode::Explicit);
 
-            let store = cx.new(|cx| Store::new(db, Some(show_rx), cx));
-            store.update(cx, |s, _| s.sync_autostart_flag());
-            ui::theme::apply(cx);
-            cx.set_global(StoreHandle(store.clone()));
-            cx.set_global(MainWindow(None));
+        let store = cx.new(|cx| Store::new(db, Some(show_rx), cx));
+        store.update(cx, |s, _| s.sync_autostart_flag());
+        ui::theme::apply(cx);
+        cx.set_global(StoreHandle(store.clone()));
+        cx.set_global(MainWindow(None));
 
-            cx.subscribe(&store, |_, ev: &StoreEvent, cx| match ev {
-                StoreEvent::ShowWindow => show_main_window(cx),
-                StoreEvent::Quit => cx.quit(),
-            })
-            .detach();
+        cx.subscribe(&store, |_, ev: &StoreEvent, cx| match ev {
+            StoreEvent::ShowWindow => show_main_window(cx),
+            StoreEvent::Quit => cx.quit(),
+        })
+        .detach();
 
-            let has_tray = store.read(cx).has_tray();
-            if !start_minimized || !has_tray {
-                show_main_window(cx);
-            }
-        });
+        let has_tray = store.read(cx).has_tray();
+        if !start_minimized || !has_tray {
+            show_main_window(cx);
+        }
+    });
 }
 
 fn show_main_window(cx: &mut App) {
     if let Some(handle) = cx.global::<MainWindow>().0 {
-        let alive = handle
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok();
+        let alive = handle.update(cx, |_, window, _| window.activate_window()).is_ok();
         if alive {
             return;
         }

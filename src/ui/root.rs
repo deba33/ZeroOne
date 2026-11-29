@@ -164,29 +164,17 @@ impl Render for RootView {
         };
         let flash = self.store.read(cx).flash.as_ref().map(|(m, _)| m.clone());
 
-        v_flex()
-            .size_full()
-            .bg(c(th::BG))
-            .text_color(c(th::TEXT))
-            .font_family(th::FONT)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.render_tabs(cx))
-                    .child(div().flex_1().min_h_0().bg(c(th::WORKSPACE)).child(content))
-                    .when_some(flash, |d, msg| {
-                        d.child(
-                            div()
-                                .mt_2()
-                                .px_3()
-                                .py_1()
-                                .text_sm()
-                                .text_color(c(th::TEXT_DIM))
-                                .bg(c(th::COLUMN))
-                                .child(msg),
-                        )
-                    }),
-            )
+        v_flex().size_full().bg(c(th::BG)).text_color(c(th::TEXT)).font_family(th::FONT).child(
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .child(self.render_tabs(cx))
+                .child(div().flex_1().min_h_0().bg(c(th::WORKSPACE)).child(content))
+                .when_some(flash, |d, msg| {
+                    d.child(
+                        div().mt_2().px_3().py_1().text_sm().text_color(c(th::TEXT_DIM)).bg(c(th::COLUMN)).child(msg),
+                    )
+                }),
+        )
     }
 }

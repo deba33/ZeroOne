@@ -17,10 +17,7 @@ pub fn new_id() -> String {
 }
 
 pub fn to_local(ts: Timestamp) -> DateTime<Local> {
-    Local
-        .timestamp_opt(ts, 0)
-        .single()
-        .unwrap_or_else(Local::now)
+    Local.timestamp_opt(ts, 0).single().unwrap_or_else(Local::now)
 }
 
 pub fn today() -> NaiveDate {
@@ -129,9 +126,7 @@ pub fn parse_time_min(s: &str) -> Option<i64> {
     let s = s.trim();
     let (h, m) = match s.split_once(':') {
         Some((h, m)) => (h.trim().parse::<i64>().ok()?, m.trim().parse::<i64>().ok()?),
-        None if s.len() == 4 && s.chars().all(|c| c.is_ascii_digit()) => {
-            (s[..2].parse().ok()?, s[2..].parse().ok()?)
-        }
+        None if s.len() == 4 && s.chars().all(|c| c.is_ascii_digit()) => (s[..2].parse().ok()?, s[2..].parse().ok()?),
         _ => return None,
     };
     ((0..24).contains(&h) && (0..60).contains(&m)).then_some(h * 60 + m)
@@ -149,9 +144,7 @@ pub fn is_partial_time(s: &str) -> bool {
         _ => false,
     };
     match s.split_once(':') {
-        Some((h, m)) => {
-            digits_ok(h) && digits_ok(m) && (1..=2).contains(&h.len()) && num(h) <= 23 && minutes_ok(m)
-        }
+        Some((h, m)) => digits_ok(h) && digits_ok(m) && (1..=2).contains(&h.len()) && num(h) <= 23 && minutes_ok(m),
         None => {
             digits_ok(s)
                 && match s.len() {

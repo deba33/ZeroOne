@@ -91,11 +91,7 @@ impl Pomodoro {
     }
 
     pub fn toggle(&mut self, now: Instant) {
-        if self.status == TimerStatus::Running {
-            self.pause(now)
-        } else {
-            self.start(now)
-        }
+        if self.status == TimerStatus::Running { self.pause(now) } else { self.start(now) }
     }
 
     /// Reset the current phase back to its full length.
@@ -149,12 +145,7 @@ impl Pomodoro {
         if settings.auto_start_next {
             self.start(now);
         }
-        Some(PhaseFinished {
-            kind: finished_kind,
-            todo_id: self.todo_id.clone(),
-            started_at,
-            next,
-        })
+        Some(PhaseFinished { kind: finished_kind, todo_id: self.todo_id.clone(), started_at, next })
     }
 
     fn next_kind_after(&self, kind: PomodoroKind, completed: bool, settings: &Settings) -> PomodoroKind {
@@ -197,7 +188,13 @@ mod tests {
     use super::*;
 
     fn settings() -> Settings {
-        Settings { focus_minutes: 1, short_break_minutes: 1, long_break_minutes: 2, long_break_every: 2, ..Default::default() }
+        Settings {
+            focus_minutes: 1,
+            short_break_minutes: 1,
+            long_break_minutes: 2,
+            long_break_every: 2,
+            ..Default::default()
+        }
     }
 
     #[test]

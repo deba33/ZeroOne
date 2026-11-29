@@ -352,13 +352,9 @@ impl RemindersView {
                 v.extend(s.pending_task_reminders().into_iter().map(|(t, at)| Item::Task(t, at)));
                 v
             }
-            Filter::Repeating => s
-                .reminders
-                .iter()
-                .filter(|r| r.recurrence != Recurrence::None)
-                .cloned()
-                .map(Item::Standalone)
-                .collect(),
+            Filter::Repeating => {
+                s.reminders.iter().filter(|r| r.recurrence != Recurrence::None).cloned().map(Item::Standalone).collect()
+            }
             Filter::Off => s.reminders.iter().filter(|r| !r.enabled).cloned().map(Item::Standalone).collect(),
         };
         v.sort_by_key(|i| i.at());
@@ -483,12 +479,16 @@ impl RemindersView {
 
         let (title, meta, actions): (String, Div, Div) = match item {
             Item::Standalone(r) => {
-                let mut meta = h_flex()
-                    .gap_2()
-                    .child(Self::chip(r.recurrence.label(), r.recurrence != Recurrence::None));
+                let mut meta =
+                    h_flex().gap_2().child(Self::chip(r.recurrence.label(), r.recurrence != Recurrence::None));
                 if !r.notes.is_empty() {
                     meta = meta.child(
-                        div().min_w_0().truncate().text_size(px(11.)).text_color(c(th::TEXT_MUTED)).child(r.notes.clone()),
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(c(th::TEXT_MUTED))
+                            .child(r.notes.clone()),
                     );
                 }
                 let status = if r.enabled {
@@ -512,13 +512,13 @@ impl RemindersView {
                             .when(is_next, |d| d.font_weight(FontWeight::BOLD))
                             .child(status),
                     )
-                    .child(Self::switch(SharedString::from(format!("sw-{}", r.id)), r.enabled).on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    .child(Self::switch(SharedString::from(format!("sw-{}", r.id)), r.enabled).on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             let id = id_sw.clone();
                             this.store.update(cx, |s, cx| s.set_reminder_enabled(&id, !enabled, cx));
-                        }),
-                    ))
+                        },
+                    )))
                     .child(
                         div()
                             .id(SharedString::from(format!("rdel-{}", r.id)))
@@ -630,13 +630,13 @@ impl RemindersView {
     fn render_list(&self, items: &[Item], next_key: Option<&str>, cx: &mut Context<Self>) -> impl IntoElement {
         let mut list = v_flex().gap_2();
         if items.is_empty() {
-            list = list.child(
-                div().py_8().text_center().text_sm().text_color(c(th::TEXT_MUTED)).child(match self.filter {
+            list = list.child(div().py_8().text_center().text_sm().text_color(c(th::TEXT_MUTED)).child(
+                match self.filter {
                     Filter::Upcoming => "Nothing coming up. Add a reminder on the right.",
                     Filter::Repeating => "No repeating reminders yet.",
                     Filter::Off => "No switched-off reminders.",
-                }),
-            );
+                },
+            ));
         }
         let mut last_section: Option<String> = None;
         for item in items {
@@ -745,12 +745,11 @@ impl RemindersView {
             .child(
                 h_flex()
                     .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(18.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(if editing { "Edit Reminder" } else { "New Reminder" }),
-                    )
+                    .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).child(if editing {
+                        "Edit Reminder"
+                    } else {
+                        "New Reminder"
+                    }))
                     .when(editing, |d| {
                         d.child(
                             div()
@@ -791,16 +790,22 @@ impl RemindersView {
                                         .text_sm()
                                         .child(Icon::new(IconName::Calendar).size(px(15.)).text_color(c(th::TEXT_DIM)))
                                         .child(div().flex_1().child(date_label))
-                                        .child(Icon::new(IconName::ChevronDown).size(px(14.)).text_color(c(th::TEXT_DIM)))
+                                        .child(
+                                            Icon::new(IconName::ChevronDown).size(px(14.)).text_color(c(th::TEXT_DIM)),
+                                        )
                                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_calendar(cx))),
                                 )
                                 .when(self.calendar_open, |d| {
-                                    d.child(div().absolute().top(px(44.)).left_0().child(
-                                        deferred(
-                                            anchored().snap_to_window_with_margin(px(8.)).child(self.render_calendar(cx)),
-                                        )
-                                        .with_priority(3),
-                                    ))
+                                    d.child(
+                                        div().absolute().top(px(44.)).left_0().child(
+                                            deferred(
+                                                anchored()
+                                                    .snap_to_window_with_margin(px(8.))
+                                                    .child(self.render_calendar(cx)),
+                                            )
+                                            .with_priority(3),
+                                        ),
+                                    )
                                 }),
                         ),
                     )
@@ -813,24 +818,18 @@ impl RemindersView {
                         ),
                     ),
             )
-            .child(
-                v_flex()
-                    .gap_1p5()
-                    .child(Self::label("Repeat"))
-                    .child(repeat)
-                    .when(self.repeat_idx == 4, |d| {
-                        d.child(
-                            h_flex()
-                                .gap_2()
-                                .pt_1()
-                                .text_sm()
-                                .text_color(c(th::TEXT_DIM))
-                                .child("Every")
-                                .child(div().w(px(70.)).child(Input::new(&self.every_n).id("rem-n").bg(c(th::BG))))
-                                .child("minutes"),
-                        )
-                    }),
-            )
+            .child(v_flex().gap_1p5().child(Self::label("Repeat")).child(repeat).when(self.repeat_idx == 4, |d| {
+                d.child(
+                    h_flex()
+                        .gap_2()
+                        .pt_1()
+                        .text_sm()
+                        .text_color(c(th::TEXT_DIM))
+                        .child("Every")
+                        .child(div().w(px(70.)).child(Input::new(&self.every_n).id("rem-n").bg(c(th::BG))))
+                        .child("minutes"),
+                )
+            }))
             .child(
                 v_flex()
                     .gap_1p5()

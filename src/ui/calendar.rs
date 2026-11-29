@@ -82,8 +82,8 @@ impl Calendar {
 
         let mut weekday_row = h_flex().gap(px(2.)).h(px(22.));
         for name in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] {
-            weekday_row = weekday_row
-                .child(div().w(px(34.)).text_center().text_xs().text_color(c(th::TEXT_MUTED)).child(name));
+            weekday_row =
+                weekday_row.child(div().w(px(34.)).text_center().text_xs().text_color(c(th::TEXT_MUTED)).child(name));
         }
 
         let (on_close, on_today) = (self.on_close.clone(), self.on_pick.clone());

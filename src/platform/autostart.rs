@@ -21,8 +21,5 @@ pub fn set_enabled(enabled: bool) -> std::io::Result<()> {
 }
 
 pub fn is_enabled() -> bool {
-    RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey(RUN_KEY)
-        .and_then(|k| k.get_value::<String, _>(VALUE))
-        .is_ok()
+    RegKey::predef(HKEY_CURRENT_USER).open_subkey(RUN_KEY).and_then(|k| k.get_value::<String, _>(VALUE)).is_ok()
 }

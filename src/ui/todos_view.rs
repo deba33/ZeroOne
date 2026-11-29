@@ -294,36 +294,38 @@ impl TodosView {
         let is_today = self.date == today();
         let label = format!("{}{}", self.date.format("%a, %d %b %Y"), if is_today { "  ·  Today" } else { "" });
         bar.child(
-                div()
-                    .relative()
-                    .child(
-                        h_flex()
-                            .id("date-picker")
-                            .h(px(36.))
-                            .pl(px(12.))
-                            .pr(px(14.))
-                            .gap(px(10.))
-                            .bg(c(th::BG))
-                            .hover(|d| d.bg(c(0x4A4A4A)))
-                            .cursor_pointer()
-                            .text_sm()
-                            .child(Icon::new(IconName::Calendar).size(px(16.)))
-                            .child(label)
-                            .child(Icon::new(IconName::ChevronDown).size(px(14.)))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_calendar(cx))),
-                    )
-                    .when(self.calendar_open, |d| {
-                        d.child(div().absolute().top(px(42.)).left_0().child(deferred(
-                            anchored().snap_to_window_with_margin(px(8.)).child(self.render_calendar(cx)),
-                        )))
-                    }),
-            )
-            .when(!is_today, |d| {
-                d.child(
-                    Self::text_link("back-to-today", "Back to today")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_date(today(), cx))),
+            div()
+                .relative()
+                .child(
+                    h_flex()
+                        .id("date-picker")
+                        .h(px(36.))
+                        .pl(px(12.))
+                        .pr(px(14.))
+                        .gap(px(10.))
+                        .bg(c(th::BG))
+                        .hover(|d| d.bg(c(0x4A4A4A)))
+                        .cursor_pointer()
+                        .text_sm()
+                        .child(Icon::new(IconName::Calendar).size(px(16.)))
+                        .child(label)
+                        .child(Icon::new(IconName::ChevronDown).size(px(14.)))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_calendar(cx))),
                 )
-            })
+                .when(self.calendar_open, |d| {
+                    d.child(
+                        div().absolute().top(px(42.)).left_0().child(deferred(
+                            anchored().snap_to_window_with_margin(px(8.)).child(self.render_calendar(cx)),
+                        )),
+                    )
+                }),
+        )
+        .when(!is_today, |d| {
+            d.child(
+                Self::text_link("back-to-today", "Back to today")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_date(today(), cx))),
+            )
+        })
     }
 
     fn render_calendar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -364,18 +366,11 @@ impl TodosView {
         let tasks = self.store.read(cx).column(self.date, status);
         let mut list = v_flex().gap(px(10.));
         if tasks.is_empty() {
-            list = list.child(
-                div()
-                    .py_6()
-                    .text_center()
-                    .text_xs()
-                    .text_color(c(th::TEXT_MUTED))
-                    .child(match status {
-                        TaskStatus::Todo => "No tasks. Use Add Task to plan this day.",
-                        TaskStatus::InProgress => "Drag a card here, or tick a subtask to start it.",
-                        TaskStatus::Done => "Drag finished cards here.",
-                    }),
-            );
+            list = list.child(div().py_6().text_center().text_xs().text_color(c(th::TEXT_MUTED)).child(match status {
+                TaskStatus::Todo => "No tasks. Use Add Task to plan this day.",
+                TaskStatus::InProgress => "Drag a card here, or tick a subtask to start it.",
+                TaskStatus::Done => "Drag finished cards here.",
+            }));
         }
         for t in &tasks {
             list = list.child(self.render_card(t, window, cx));
@@ -435,7 +430,9 @@ impl TodosView {
             .flex()
             .items_center()
             .justify_center()
-            .when(checked, |d| d.bg(c(th::ACCENT)).child(Icon::new(IconName::Check).size(px(11.)).text_color(c(th::TEXT))))
+            .when(checked, |d| {
+                d.bg(c(th::ACCENT)).child(Icon::new(IconName::Check).size(px(11.)).text_color(c(th::TEXT)))
+            })
             .when(!checked, |d| d.border_1().border_color(c(th::TEXT_MUTED)))
     }
 
@@ -568,11 +565,9 @@ impl TodosView {
                         .border_1()
                         .border_color(c(th::ACCENT))
                         .child(Self::checkbox(false).border_color(c(th::BORDER)))
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&input).id("subtask-input").appearance(false).small().text_size(px(13.)),
-                            ),
-                        ),
+                        .child(div().flex_1().min_w_0().child(
+                            Input::new(&input).id("subtask-input").appearance(false).small().text_size(px(13.)),
+                        )),
                 );
             }
             body = body.when(!subs.is_empty() || self.subtask_input.as_ref().is_some_and(|(id, _)| *id == t.id), |d| {
@@ -688,13 +683,13 @@ impl TodosView {
                     )));
             }
             MenuTarget::Subtask(id) => {
-                menu = menu.child(item("m-sub-delete", IconName::Trash, "Delete subtask", true).on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                menu = menu.child(item("m-sub-delete", IconName::Trash, "Delete subtask", true).on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
                         this.menu = None;
                         let id = id.clone();
                         this.store.update(cx, |s, cx| s.delete_subtask(&id, cx));
-                    }),
-                ));
+                    },
+                )));
             }
         }
 
@@ -709,13 +704,8 @@ impl TodosView {
         if self.modal.is_some() {
             return None;
         }
-        let tasks: Vec<(String, NaiveDate)> = self
-            .store
-            .read(cx)
-            .carry_over_candidates()
-            .iter()
-            .map(|t| (t.title.clone(), t.date))
-            .collect();
+        let tasks: Vec<(String, NaiveDate)> =
+            self.store.read(cx).carry_over_candidates().iter().map(|t| (t.title.clone(), t.date)).collect();
         if tasks.is_empty() {
             return None;
         }
@@ -754,11 +744,9 @@ impl TodosView {
                 h_flex()
                     .gap_2()
                     .justify_end()
-                    .child(dark_button("carry-no", "No, keep on old dates").bg(c(th::WORKSPACE)).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.store.update(cx, |s, cx| s.resolve_carry_over(false, cx))
-                        }),
-                    ))
+                    .child(dark_button("carry-no", "No, keep on old dates").bg(c(th::WORKSPACE)).on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| this.store.update(cx, |s, cx| s.resolve_carry_over(false, cx)),
+                    )))
                     .child(primary_button("carry-yes", "Yes, carry over").on_click(cx.listener(
                         |this, _: &ClickEvent, _, cx| {
                             this.store.update(cx, |s, cx| s.resolve_carry_over(true, cx));
@@ -796,9 +784,11 @@ impl TodosView {
                     cx.notify();
                 }))
         };
-        h_flex()
-            .child(seg("view-daily", "Daily", ViewMode::Daily))
-            .child(seg("view-weekly", "Weekly", ViewMode::Weekly))
+        h_flex().child(seg("view-daily", "Daily", ViewMode::Daily)).child(seg(
+            "view-weekly",
+            "Weekly",
+            ViewMode::Weekly,
+        ))
     }
 
     // ---------------------------------------------------------------- weekly
@@ -870,9 +860,9 @@ impl TodosView {
                     .text_color(c(th::TEXT_DIM))
                     .hover(|d| d.text_color(c(th::TEXT)).bg(c(th::WORKSPACE)))
                     .child(Icon::new(IconName::Plus).size(px(13.)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.open_modal(None, day, window, cx)
-                    })),
+                    .on_click(
+                        cx.listener(move |this, _: &ClickEvent, window, cx| this.open_modal(None, day, window, cx)),
+                    ),
             );
 
         v_flex()
@@ -906,8 +896,7 @@ impl TodosView {
         let prio = t.prio();
         let done = t.is_done();
         let in_progress = t.status == TaskStatus::InProgress;
-        let (total, checked) =
-            store.subtasks_of(&t.id).fold((0, 0), |(n, k), s| (n + 1, k + usize::from(s.done)));
+        let (total, checked) = store.subtasks_of(&t.id).fold((0, 0), |(n, k), s| (n + 1, k + usize::from(s.done)));
 
         let mut parts: Vec<String> = vec![];
         if let Some(m) = t.time_min {

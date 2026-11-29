@@ -14,11 +14,8 @@ use theme::{self as th, c, ca};
 
 /// Section heading used at the top of the secondary pages.
 pub fn page_header(title: &str, subtitle: Option<String>, cx: &App) -> Div {
-    let mut col = div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(div().text_2xl().font_weight(FontWeight::BOLD).child(title.to_string()));
+    let mut col =
+        div().flex().flex_col().gap_1().child(div().text_2xl().font_weight(FontWeight::BOLD).child(title.to_string()));
     if let Some(sub) = subtitle {
         col = col.child(div().text_sm().text_color(cx.theme().muted_foreground).child(sub));
     }
@@ -27,14 +24,7 @@ pub fn page_header(title: &str, subtitle: Option<String>, cx: &App) -> Div {
 
 /// A bordered card container.
 pub fn card(_: &App) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .p_4()
-        .border_1()
-        .border_color(c(th::BORDER))
-        .bg(c(th::COLUMN))
+    div().flex().flex_col().gap_3().p_4().border_1().border_color(c(th::BORDER)).bg(c(th::COLUMN))
 }
 
 /// Muted helper text.
@@ -94,4 +84,3 @@ pub fn overlay(window: &Window, content: impl IntoElement) -> impl IntoElement {
     )
     .with_priority(2)
 }
-
