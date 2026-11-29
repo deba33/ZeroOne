@@ -1,6 +1,7 @@
 // Hide the console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod assets;
 mod db;
 mod export;
 mod model;
@@ -37,7 +38,7 @@ fn main() {
     notify::register_app_id();
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             // Keep running in the tray after the window closes.
@@ -45,8 +46,7 @@ fn main() {
 
             let store = cx.new(|cx| Store::new(db, Some(show_rx), cx));
             store.update(cx, |s, _| s.sync_autostart_flag());
-            let dark = store.read(cx).settings.dark_mode;
-            ui::settings_view::apply_theme(dark, None, cx);
+            ui::theme::apply(cx);
             cx.set_global(StoreHandle(store.clone()));
             cx.set_global(MainWindow(None));
 
@@ -73,10 +73,10 @@ fn show_main_window(cx: &mut App) {
         }
     }
 
-    let size = size(px(980.), px(680.));
+    let size = size(px(1280.), px(720.));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size, cx))),
-        window_min_size: Some(gpui_kit::size(px(720.), px(520.))),
+        window_min_size: Some(gpui_kit::size(px(1000.), px(600.))),
         titlebar: Some(TitlebarOptions { title: Some("ZeroOne".into()), ..Default::default() }),
         focus: true,
         show: true,

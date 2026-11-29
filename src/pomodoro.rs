@@ -118,6 +118,11 @@ impl Pomodoro {
         self.enter(next, settings);
     }
 
+    /// Jump straight to a phase (reset to its full length, not running).
+    pub fn switch_to(&mut self, kind: PomodoroKind, settings: &Settings) {
+        self.enter(kind, settings);
+    }
+
     /// Re-read durations after settings change (only affects an idle timer).
     pub fn apply_settings(&mut self, settings: &Settings) {
         if self.status == TimerStatus::Idle {

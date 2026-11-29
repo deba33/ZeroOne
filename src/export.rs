@@ -3,11 +3,13 @@
 use std::path::Path;
 
 use anyhow::{Result, bail};
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
 use crate::model::*;
 
-pub const BACKUP_SCHEMA_VERSION: u32 = 1;
+/// 1 = flat todos; 2 = kanban tasks (status, date, time, reminder offset) + subtasks.
+pub const BACKUP_SCHEMA_VERSION: u32 = 2;
 const APP_TAG: &str = "ZeroOne";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -17,6 +19,8 @@ pub struct Backup {
     pub exported_at: Timestamp,
     #[serde(default)]
     pub todos: Vec<Todo>,
+    #[serde(default)]
+    pub subtasks: Vec<Subtask>,
     #[serde(default)]
     pub pomodoro_sessions: Vec<PomodoroSession>,
     #[serde(default)]
@@ -28,6 +32,7 @@ pub struct Backup {
 impl Backup {
     pub fn new(
         todos: Vec<Todo>,
+        subtasks: Vec<Subtask>,
         pomodoro_sessions: Vec<PomodoroSession>,
         reminders: Vec<Reminder>,
         settings: Settings,
@@ -37,10 +42,36 @@ impl Backup {
             schema_version: BACKUP_SCHEMA_VERSION,
             exported_at: now_ts(),
             todos,
+            subtasks,
             pomodoro_sessions,
             reminders,
             settings,
         }
+    }
+
+    /// Upgrade rows from older schema versions so they can be written as-is.
+    pub fn normalized(&self) -> Backup {
+        let mut b = self.clone();
+        if b.schema_version < 2 {
+            for t in &mut b.todos {
+                // v1: 0=none,1=low,2=medium,3=high; done was "has completed_at"
+                if t.priority == 0 {
+                    t.priority = Priority::Medium as i64;
+                }
+                if t.completed_at.is_some() {
+                    t.status = TaskStatus::Done;
+                }
+            }
+        }
+        for t in &mut b.todos {
+            if t.date == NaiveDate::default() {
+                t.date = to_local(t.due_at.unwrap_or(t.created_at)).date_naive();
+            }
+            if t.origin_date == NaiveDate::default() {
+                t.origin_date = t.date;
+            }
+        }
+        b
     }
 
     pub fn to_json(&self) -> Result<String> {
@@ -80,10 +111,18 @@ mod tests {
     use super::*;
     use crate::db::Db;
 
+    fn day() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 11, 29).unwrap()
+    }
+
     fn sample_db() -> Db {
         let db = Db::open_in_memory().unwrap();
-        let t = Todo::new("task");
+        let mut t = Todo::new("task", day());
+        t.time_min = Some(540);
+        t.reminder_offset = Some(5);
+        t.status = TaskStatus::InProgress;
         db.upsert_todo(&t).unwrap();
+        db.upsert_subtask(&Subtask::new(&t.id, "step one", 0)).unwrap();
         let mut r = Reminder::new("drink water", 5000, Recurrence::Daily);
         r.todo_id = Some(t.id.clone());
         db.upsert_reminder(&r).unwrap();
@@ -107,12 +146,13 @@ mod tests {
         let backup = Backup::from_json(&json).unwrap();
 
         let mut dst = Db::open_in_memory().unwrap();
-        dst.upsert_todo(&Todo::new("will be wiped")).unwrap();
+        dst.upsert_todo(&Todo::new("will be wiped", day())).unwrap();
         dst.apply_backup(&backup, true).unwrap();
 
         let a = src.snapshot().unwrap();
         let b = dst.snapshot().unwrap();
         assert_eq!(a.todos, b.todos);
+        assert_eq!(a.subtasks, b.subtasks);
         assert_eq!(a.reminders, b.reminders);
         assert_eq!(a.pomodoro_sessions, b.pomodoro_sessions);
         assert_eq!(b.settings.focus_minutes, 40);
@@ -128,7 +168,7 @@ mod tests {
         local.title = "edited locally later".into();
         local.updated_at += 100;
         dst.upsert_todo(&local).unwrap();
-        let extra = Todo::new("only local");
+        let extra = Todo::new("only local", day());
         dst.upsert_todo(&extra).unwrap();
 
         dst.apply_backup(&backup, false).unwrap();
@@ -136,7 +176,23 @@ mod tests {
         assert_eq!(todos.len(), 2);
         assert!(todos.iter().any(|t| t.title == "edited locally later"));
         assert!(todos.iter().any(|t| t.title == "only local"));
+        assert_eq!(dst.list_subtasks().unwrap().len(), 1);
         assert_eq!(dst.list_reminders().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn imports_v1_backup() {
+        let json = r#"{"app":"ZeroOne","schema_version":1,"exported_at":0,
+            "todos":[{"id":"x","title":"old","priority":0,"due_at":null,"completed_at":10,
+                      "pomodoros_done":2,"sort_order":0,"created_at":1764400000,"updated_at":1764400000}]}"#;
+        let b = Backup::from_json(json).unwrap();
+        let mut db = Db::open_in_memory().unwrap();
+        db.apply_backup(&b, true).unwrap();
+        let t = &db.list_todos().unwrap()[0];
+        assert_eq!(t.status, TaskStatus::Done);
+        assert_eq!(t.prio(), Priority::Medium);
+        assert_eq!(t.date, to_local(1764400000).date_naive());
+        assert_eq!(t.pomodoros_done, 2);
     }
 
     #[test]

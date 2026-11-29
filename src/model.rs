@@ -3,7 +3,7 @@
 //! All timestamps are Unix seconds (UTC). They are converted to local time
 //! only for display and input.
 
-use chrono::{DateTime, Datelike, Duration, Local, TimeZone, Weekday};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone, Weekday};
 use serde::{Deserialize, Serialize};
 
 pub type Timestamp = i64;
@@ -23,16 +23,176 @@ pub fn to_local(ts: Timestamp) -> DateTime<Local> {
         .unwrap_or_else(Local::now)
 }
 
+pub fn today() -> NaiveDate {
+    Local::now().date_naive()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Priority {
+    Relaxed = 0,
+    Low = 1,
+    Medium = 2,
+    High = 3,
+    Urgent = 4,
+}
+
+impl Priority {
+    pub const ALL: [Priority; 5] = [Self::Relaxed, Self::Low, Self::Medium, Self::High, Self::Urgent];
+
+    pub fn from_i64(v: i64) -> Self {
+        match v {
+            i64::MIN..=0 => Self::Relaxed,
+            1 => Self::Low,
+            2 => Self::Medium,
+            3 => Self::High,
+            _ => Self::Urgent,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Relaxed => "Relaxed",
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+            Self::Urgent => "Urgent",
+        }
+    }
+
+    /// 0xRRGGBB
+    pub fn color(self) -> u32 {
+        match self {
+            Self::Relaxed => 0x3FA34D,
+            Self::Low => 0x3B82C4,
+            Self::Medium => 0xD4A72C,
+            Self::High => 0xE07A1F,
+            Self::Urgent => 0xE5302A,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    #[default]
+    Todo,
+    InProgress,
+    Done,
+}
+
+impl TaskStatus {
+    pub const ALL: [TaskStatus; 3] = [Self::Todo, Self::InProgress, Self::Done];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Todo => "todo",
+            Self::InProgress => "in_progress",
+            Self::Done => "done",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "in_progress" => Self::InProgress,
+            "done" => Self::Done,
+            _ => Self::Todo,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Todo => "To Do",
+            Self::InProgress => "In Progress",
+            Self::Done => "Done",
+        }
+    }
+}
+
+/// Reminder choices offered in the task modal: minutes before the task time.
+pub const REMINDER_OFFSETS: [i64; 5] = [0, 5, 15, 30, 60];
+
+pub fn reminder_label(offset: Option<i64>) -> String {
+    match offset {
+        None => "None".into(),
+        Some(0) => "At task time".into(),
+        Some(60) => "1 hour before".into(),
+        Some(m) => format!("{m} min before"),
+    }
+}
+
+pub fn format_time_min(m: i64) -> String {
+    format!("{:02}:{:02}", m / 60, m % 60)
+}
+
+/// Parse "9:05", "09:05" or "0905" into minutes after midnight.
+pub fn parse_time_min(s: &str) -> Option<i64> {
+    let s = s.trim();
+    let (h, m) = match s.split_once(':') {
+        Some((h, m)) => (h.trim().parse::<i64>().ok()?, m.trim().parse::<i64>().ok()?),
+        None if s.len() == 4 && s.chars().all(|c| c.is_ascii_digit()) => {
+            (s[..2].parse().ok()?, s[2..].parse().ok()?)
+        }
+        _ => return None,
+    };
+    ((0..24).contains(&h) && (0..60).contains(&m)).then_some(h * 60 + m)
+}
+
+/// Whether `s` is a 24-hour time being typed: a prefix of `HH:MM`, `H:MM` or
+/// `HHMM` that can still become valid. Used to reject keystrokes in time inputs.
+pub fn is_partial_time(s: &str) -> bool {
+    let digits_ok = |p: &str| p.chars().all(|c| c.is_ascii_digit());
+    let num = |p: &str| p.parse::<u32>().unwrap_or(0);
+    let minutes_ok = |m: &str| match m.len() {
+        0 => true,
+        1 => num(m) <= 5,
+        2 => num(m) <= 59,
+        _ => false,
+    };
+    match s.split_once(':') {
+        Some((h, m)) => {
+            digits_ok(h) && digits_ok(m) && (1..=2).contains(&h.len()) && num(h) <= 23 && minutes_ok(m)
+        }
+        None => {
+            digits_ok(s)
+                && match s.len() {
+                    0 | 1 => true,
+                    2..=4 => num(&s[..2]) <= 23 && minutes_ok(&s[2..]),
+                    _ => false,
+                }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Todo {
     pub id: String,
     pub title: String,
     #[serde(default)]
     pub notes: String,
-    /// 0 = none, 1 = low, 2 = medium, 3 = high
-    #[serde(default)]
+    /// See [`Priority`]: 0 = relaxed .. 4 = urgent
+    #[serde(default = "medium")]
     pub priority: i64,
     #[serde(default)]
+    pub status: TaskStatus,
+    /// The day this task is planned for.
+    #[serde(default)]
+    pub date: NaiveDate,
+    /// The day it was first planned for (differs after a carry-over).
+    #[serde(default)]
+    pub origin_date: NaiveDate,
+    /// Minutes after midnight.
+    #[serde(default)]
+    pub time_min: Option<i64>,
+    /// Minutes before `time_min` to notify; requires a time.
+    #[serde(default)]
+    pub reminder_offset: Option<i64>,
+    #[serde(default)]
+    pub reminder_fired_at: Option<Timestamp>,
+    /// The user chose not to carry this unfinished task to a later day.
+    #[serde(default)]
+    pub carry_declined: bool,
+    /// Legacy (backup schema 1) due date; only read on import.
+    #[serde(default, skip_serializing)]
     pub due_at: Option<Timestamp>,
     #[serde(default)]
     pub completed_at: Option<Timestamp>,
@@ -44,14 +204,25 @@ pub struct Todo {
     pub updated_at: Timestamp,
 }
 
+fn medium() -> i64 {
+    Priority::Medium as i64
+}
+
 impl Todo {
-    pub fn new(title: impl Into<String>) -> Self {
+    pub fn new(title: impl Into<String>, date: NaiveDate) -> Self {
         let now = now_ts();
         Self {
             id: new_id(),
             title: title.into(),
             notes: String::new(),
-            priority: 0,
+            priority: medium(),
+            status: TaskStatus::Todo,
+            date,
+            origin_date: date,
+            time_min: None,
+            reminder_offset: None,
+            reminder_fired_at: None,
+            carry_declined: false,
             due_at: None,
             completed_at: None,
             pomodoros_done: 0,
@@ -62,7 +233,46 @@ impl Todo {
     }
 
     pub fn is_done(&self) -> bool {
-        self.completed_at.is_some()
+        self.status == TaskStatus::Done
+    }
+
+    pub fn prio(&self) -> Priority {
+        Priority::from_i64(self.priority)
+    }
+
+    /// When the reminder should fire, if it has one.
+    pub fn reminder_at(&self) -> Option<Timestamp> {
+        let (time, offset) = (self.time_min?, self.reminder_offset?);
+        let naive = self.date.and_hms_opt(0, 0, 0)? + Duration::minutes(time - offset);
+        Local.from_local_datetime(&naive).earliest().map(|d| d.timestamp())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Subtask {
+    pub id: String,
+    pub todo_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub done: bool,
+    #[serde(default)]
+    pub sort_order: i64,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+impl Subtask {
+    pub fn new(todo_id: impl Into<String>, title: impl Into<String>, sort_order: i64) -> Self {
+        let now = now_ts();
+        Self {
+            id: new_id(),
+            todo_id: todo_id.into(),
+            title: title.into(),
+            done: false,
+            sort_order,
+            created_at: now,
+            updated_at: now,
+        }
     }
 }
 
@@ -241,7 +451,6 @@ pub struct Settings {
     pub auto_start_next: bool,
     pub start_with_windows: bool,
     pub sound: bool,
-    pub dark_mode: bool,
 }
 
 impl Default for Settings {
@@ -254,7 +463,6 @@ impl Default for Settings {
             auto_start_next: false,
             start_with_windows: false,
             sound: true,
-            dark_mode: true,
         }
     }
 }
@@ -287,6 +495,37 @@ mod tests {
         let fri = Local.with_ymd_and_hms(2026, 1, 9, 9, 0, 0).unwrap().timestamp();
         let next = Recurrence::Weekdays.next_after(fri, fri).unwrap();
         assert_eq!(to_local(next).weekday(), Weekday::Mon);
+    }
+
+    #[test]
+    fn parses_times() {
+        assert_eq!(parse_time_min("09:05"), Some(545));
+        assert_eq!(parse_time_min("9:05"), Some(545));
+        assert_eq!(parse_time_min("2359"), Some(1439));
+        assert_eq!(parse_time_min("24:00"), None);
+        assert_eq!(parse_time_min("abc"), None);
+        assert_eq!(format_time_min(545), "09:05");
+    }
+
+    #[test]
+    fn partial_times() {
+        for ok in ["", "0", "2", "9", "09", "23", "09:", "9:", "09:3", "09:30", "9:05", "093", "0930", "2359"] {
+            assert!(is_partial_time(ok), "{ok:?} should be accepted");
+        }
+        for bad in ["a", "24", "25:00", "09:6", "09:60", "09:300", "12345", "9:3a", "::", "123:00", "2400"] {
+            assert!(!is_partial_time(bad), "{bad:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn task_reminder_time() {
+        let d = NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
+        let mut t = Todo::new("x", d);
+        assert_eq!(t.reminder_at(), None);
+        t.time_min = Some(10 * 60);
+        t.reminder_offset = Some(15);
+        let at = t.reminder_at().unwrap();
+        assert_eq!(to_local(at).format("%Y-%m-%d %H:%M").to_string(), "2026-11-29 09:45");
     }
 
     #[test]
