@@ -3,6 +3,8 @@ name = "zeroone"
 version = "0.1.0"
 edition = "2024"
 description = "ZeroOne - local-first Todo, Pomodoro and Reminders"
+license = "PolyForm-Noncommercial-1.0.0"
+repository = "https://github.com/deba33/ZeroOne"
 
 [dependencies]
 anyhow = "1.0.105"

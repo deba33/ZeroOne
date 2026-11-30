@@ -96,3 +96,13 @@ src/
 ## Roadmap
 
 Phase 1 (ToDo, Reminders, Pomodoro) is complete. Ideas for later phases are welcome as issues.
+
+---
+
+## License
+
+ZeroOne is released under the [PolyForm Noncommercial License 1.0.0](LICENSE.md).
+
+- ✅ **Free** for personal use, study, hobby projects, and use by charities, schools and public-research or government bodies.
+- ✅ You may **modify** it and **share** your changes for noncommercial purposes, as long as you include the license and its `Required Notice` line.
+- ❌ **Commercial use**, including use inside a company or in a paid product or service, needs a separate commercial license. Ask by [opening an issue](https://github.com/deba33/ZeroOne/issues).

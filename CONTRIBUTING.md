@@ -63,3 +63,9 @@ The first build compiles GPUI and takes several minutes.
 - For UI changes, attach before/after screenshots.
 - Write commit messages in the imperative ("Add weekly view"). Explain *why* in the body when it isn't obvious.
 - Don't commit personal data: real names, emails, local paths, your database or exported backups. Use GitHub's private *noreply* email for commits.
+
+---
+
+## License of contributions
+
+By submitting a contribution, you agree that it is licensed under the project's [PolyForm Noncommercial License 1.0.0](LICENSE.md), and that the maintainer may also offer it to others under separate commercial license terms.
