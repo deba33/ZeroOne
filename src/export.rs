@@ -1,7 +1,5 @@
 //! Versioned JSON backup file for export / import.
 
-use std::path::Path;
-
 use anyhow::{Result, bail};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -89,17 +87,8 @@ impl Backup {
         Ok(b)
     }
 
-    pub fn write_to(&self, path: &Path) -> Result<()> {
-        std::fs::write(path, self.to_json()?)?;
-        Ok(())
-    }
-
-    pub fn read_from(path: &Path) -> Result<Self> {
-        Self::from_json(&std::fs::read_to_string(path)?)
-    }
-
     pub fn default_file_name() -> String {
-        format!("zeroone-backup-{}.json", chrono::Local::now().format("%Y%m%d"))
+        format!("zeroone-backup-{}.zob", chrono::Local::now().format("%Y%m%d"))
     }
 }
 

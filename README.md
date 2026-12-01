@@ -24,7 +24,7 @@ Built in **Rust** with **[GPUI](https://gpui.rs)** (the GPU-accelerated UI frame
 
 ### ✅ ToDo
 - **Daily kanban** — *To Do · In Progress · Done* columns for any day, cards auto-sorted by priority (then time).
-- **Weekly view** — seven Sun → Sat columns with compact cards; drag a card to another day to reschedule it, click a day header to open that day.
+- **Weekly view** — seven Sun → Sat columns with compact cards; drag a card to another day to reschedule it, **Alt + drag** to copy it there, click a day header to open that day.
 - **Five priorities** — Relaxed, Low, Medium, High, Urgent, shown as a colored stripe on each card.
 - **Optional time and reminder** per task (*at task time*, *5 / 15 / 30 min* or *1 hour before*).
 - **Subtasks** — just a name and a checkbox. Ticking the first one moves a card to *In Progress*; nothing ever moves to *Done* on its own.
@@ -42,22 +42,31 @@ Built in **Rust** with **[GPUI](https://gpui.rs)** (the GPU-accelerated UI frame
 - Link the timer to a task — finished focus sessions are counted on the task.
 - **Today** panel with focus stats and a session log; timer lengths and auto-start right next to the timer.
 
+### 🔒 Security
+- **Encrypted at rest** — the database is encrypted with your password; ZeroOne asks for it each time it starts.
+- **Auto-lock** after 5 / 15 / 30 / 60 minutes of inactivity (or off), plus **Lock now**. Reminders and the timer keep running while locked.
+- **Change password** any time in Settings.
+- **Encrypted backups** (`.zob`) with their own password.
+
 ### 🖥️ App
 - Lives in the **system tray** (closing the window hides it); optional **start with Windows**.
 - Single instance — launching it again brings the existing window forward.
-- **Export / import** a versioned JSON backup (merge or replace) for reinstalls or moving PCs.
+- **Export / import** an encrypted backup (merge or replace) for reinstalls or moving PCs. Older unencrypted `.json` backups still import.
 
 ---
 
 ## Your data stays on your PC
 
-There is no server, login or telemetry. Everything lives in one SQLite file:
+There is no server, login or telemetry. Everything lives in one encrypted file:
 
 ```
-%APPDATA%\ZeroOne\data\zeroone.db
+%APPDATA%\ZeroOne\data\zeroone.vault
 ```
 
-**Settings → Your data** shows the exact path, opens the folder, and exports / imports backups. Replacing data on import first saves a `.bak` copy of the database next to it.
+- **Encryption:** your password is turned into a key with **Argon2id** (memory-hard, ~0.5 s per attempt), and the database is sealed with **XChaCha20-Poly1305**, which also detects any tampering. While unlocked, the data lives in memory; every change is written back encrypted and atomically.
+- **⚠️ No recovery:** there is no server and no reset. If you forget your password, the data can't be decrypted — not even by reinstalling. Keep it somewhere safe.
+- **Upgrading from an older version:** on first launch you create a password and your existing plain database is encrypted; the plain file is removed.
+- **Settings → Your data** shows the exact path, opens the folder, and exports / imports backups. Replacing data on import first saves an encrypted `.vault.bak` copy next to the database.
 
 ---
 
@@ -113,8 +122,10 @@ build.rs               embeds the icon and version info into the exe
 src/
 ├── main.rs            app start-up: single instance, window, tray, theme
 ├── model.rs           tasks, subtasks, reminders, settings, time helpers
-├── db.rs              SQLite schema + migrations, CRUD, backup apply
-├── export.rs          versioned JSON backup format
+├── db.rs              in-memory SQLite: schema + migrations, CRUD, encrypted save
+├── crypto.rs          Argon2id key derivation, XChaCha20-Poly1305 file format
+├── vault.rs           encrypted database file: setup, unlock, migration
+├── export.rs          versioned JSON backup format (encrypted as .zob)
 ├── store.rs           app state: tasks, reminders, timer, scheduler, tray
 ├── pomodoro.rs        Pomodoro state machine
 ├── assets.rs          bundled icon set
@@ -125,7 +136,8 @@ src/
     ├── task_modal.rs      add / edit task (with subtasks)
     ├── reminders_view.rs  reminders timeline + add / edit panel
     ├── pomodoro_view.rs   timer, working-on, today panel
-    ├── settings_view.rs   general toggles, backup
+    ├── security_view.rs   create-password and unlock screens
+    ├── settings_view.rs   general toggles, security, encrypted backups
     ├── calendar.rs        shared month calendar dropdown
     └── theme.rs           obsidian-dark palette
 ```

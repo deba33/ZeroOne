@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use chrono::{Local, NaiveDate, NaiveTime, TimeZone};
 use gpui_kit::*;
 
+use crate::crypto::SecretKey;
 use crate::db::Db;
 use crate::export::Backup;
 use crate::model::Priority;
@@ -18,6 +19,7 @@ use crate::platform::{
     tray::{Tray, TrayAction},
 };
 use crate::pomodoro::{Pomodoro, TimerStatus, format_mmss};
+use crate::vault::Startup;
 
 const TICK: Duration = Duration::from_millis(250);
 
@@ -39,8 +41,27 @@ pub struct SubtaskDraft {
     pub done: bool,
 }
 
+/// Whether the data is available.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// First run: a password must be created (`legacy`: an older plain
+    /// database will be encrypted).
+    Setup { legacy: bool },
+    /// The encrypted database hasn't been opened yet this session.
+    Locked,
+    /// Data is decrypted in memory. The UI may still be idle-locked
+    /// (`Store::ui_locked`), but reminders and the timer keep running.
+    Unlocked,
+}
+
 pub struct Store {
+    /// Until unlocked this is an empty scratch database that is never saved.
     db: Db,
+    pub access: Access,
+    /// Idle lock / "Lock now": the UI asks for the password again while the
+    /// data stays open in memory.
+    pub ui_locked: bool,
+    last_activity: Instant,
     pub todos: Vec<Todo>,
     pub subtasks: Vec<Subtask>,
     pub reminders: Vec<Reminder>,
@@ -51,8 +72,6 @@ pub struct Store {
     pub sessions_today: Vec<PomodoroSession>,
     /// Short message shown in the status bar (e.g. "Exported to ...").
     pub flash: Option<(SharedString, Instant)>,
-    /// Backup loaded from disk awaiting the user's Merge / Replace choice.
-    pub pending_import: Option<(PathBuf, Backup)>,
     tray: Option<Tray>,
     show_requests: Option<Receiver<()>>,
     last_rendered_second: u64,
@@ -85,8 +104,15 @@ pub fn board_order(a: &Todo, b: &Todo) -> std::cmp::Ordering {
 }
 
 impl Store {
-    pub fn new(db: Db, show_requests: Option<Receiver<()>>, cx: &mut Context<Self>) -> Self {
-        let settings = db.load_settings().unwrap_or_default();
+    /// Starts without data: [`Store::attach_db`] brings it in after the
+    /// password is entered (or created).
+    pub fn new(startup: Startup, show_requests: Option<Receiver<()>>, cx: &mut Context<Self>) -> Self {
+        let db = Db::in_memory().expect("in-memory SQLite");
+        let access = match startup {
+            Startup::Setup { legacy } => Access::Setup { legacy },
+            Startup::Locked => Access::Locked,
+        };
+        let settings = Settings::default();
         let pomodoro = Pomodoro::new(&settings);
         let tray = match Tray::new() {
             Ok(t) => Some(t),
@@ -97,6 +123,9 @@ impl Store {
         };
         let mut this = Self {
             db,
+            access,
+            ui_locked: false,
+            last_activity: Instant::now(),
             todos: vec![],
             subtasks: vec![],
             reminders: vec![],
@@ -105,7 +134,6 @@ impl Store {
             focus_today: 0,
             sessions_today: vec![],
             flash: None,
-            pending_import: None,
             tray,
             show_requests,
             last_rendered_second: u64::MAX,
@@ -127,6 +155,65 @@ impl Store {
 
     pub fn has_tray(&self) -> bool {
         self.tray.is_some()
+    }
+
+    // ------------------------------------------------------------------
+    // Security: unlock, idle lock, password change
+    // ------------------------------------------------------------------
+
+    /// Take over the decrypted database after setup or unlock.
+    pub fn attach_db(&mut self, db: Db, cx: &mut Context<Self>) {
+        self.db = db;
+        self.settings = self.db.load_settings().unwrap_or_default();
+        self.sync_autostart_flag();
+        self.pomodoro = Pomodoro::new(&self.settings);
+        self.access = Access::Unlocked;
+        self.ui_locked = false;
+        self.last_activity = Instant::now();
+        self.last_day = today();
+        self.reload();
+        cx.notify();
+    }
+
+    /// The app is usable (data open and UI not idle-locked).
+    pub fn is_open(&self) -> bool {
+        self.access == Access::Unlocked && !self.ui_locked
+    }
+
+    /// Any input in the window keeps the idle lock away.
+    pub fn note_activity(&mut self) {
+        self.last_activity = Instant::now();
+    }
+
+    pub fn lock_now(&mut self, cx: &mut Context<Self>) {
+        if self.access == Access::Unlocked {
+            self.ui_locked = true;
+            cx.notify();
+        }
+    }
+
+    /// Leave the idle lock (after the password was checked).
+    pub fn unlock_ui(&mut self, cx: &mut Context<Self>) {
+        self.ui_locked = false;
+        self.last_activity = Instant::now();
+        cx.notify();
+    }
+
+    /// The key the database is encrypted with, to check a password against
+    /// (off the UI thread: the check is slow on purpose).
+    pub fn vault_key(&self) -> Option<SecretKey> {
+        self.db.key().cloned()
+    }
+
+    /// Switch to a new password: re-encrypts and saves the database.
+    pub fn set_vault_key(&mut self, key: SecretKey, cx: &mut Context<Self>) -> bool {
+        let r = self.db.set_key(key);
+        let ok = self.report(r).is_some();
+        if ok {
+            self.set_flash("Password changed. Your data is re-encrypted with it.");
+        }
+        cx.notify();
+        ok
     }
 
     fn reload(&mut self) {
@@ -162,6 +249,8 @@ impl Store {
             for action in tray.poll() {
                 match action {
                     TrayAction::Show => cx.emit(StoreEvent::ShowWindow),
+                    // No data before the first unlock: show the unlock screen instead.
+                    TrayAction::TogglePomodoro if self.access != Access::Unlocked => cx.emit(StoreEvent::ShowWindow),
                     TrayAction::TogglePomodoro => self.toggle_timer(cx),
                     TrayAction::Quit => cx.emit(StoreEvent::Quit),
                 }
@@ -180,6 +269,13 @@ impl Store {
 
         self.check_reminders(cx);
         self.check_task_reminders(cx);
+
+        // Idle lock: hide the UI behind the password, keep everything running.
+        let idle_limit = Duration::from_secs(self.settings.auto_lock_minutes as u64 * 60);
+        if self.is_open() && !idle_limit.is_zero() && self.last_activity.elapsed() >= idle_limit {
+            self.ui_locked = true;
+            cx.notify();
+        }
 
         // Midnight: today's board and the carry-over prompt change.
         if today() != self.last_day {
@@ -212,6 +308,7 @@ impl Store {
             TimerStatus::Idle => "Start Pomodoro",
         };
         let tooltip = match self.pomodoro.status {
+            _ if self.access != Access::Unlocked => "ZeroOne (locked)".to_string(),
             TimerStatus::Idle => "ZeroOne".to_string(),
             _ => format!(
                 "ZeroOne - {} {}{}",
@@ -371,6 +468,24 @@ impl Store {
             t.reminder_fired_at = None;
             t.carry_declined = false;
         });
+    }
+
+    /// Alt + drag in the Weekly view: a fresh copy of the task (and its
+    /// subtasks, unchecked) on `date`.
+    pub fn duplicate_task(&mut self, id: &str, date: NaiveDate, cx: &mut Context<Self>) {
+        let Some(src) = self.todo(id).cloned() else { return };
+        let copy = src.fresh_copy(date);
+        let subs: Vec<Subtask> = self.subtasks_of(id).cloned().collect();
+        let r = self.db.upsert_todo(&copy);
+        if self.report(r).is_some() {
+            for s in subs {
+                let r = self.db.upsert_subtask(&Subtask::new(&copy.id, s.title, s.sort_order));
+                self.report(r);
+            }
+            self.set_flash(format!("Copied \"{}\" to {}", copy.title, date.format("%a %-d %b")));
+        }
+        self.reload();
+        cx.notify();
     }
 
     /// Returns the new task's id.
@@ -683,29 +798,13 @@ impl Store {
         self.db.path().map(|p| p.to_path_buf())
     }
 
-    pub fn export_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let res = self.db.snapshot().and_then(|b| b.write_to(&path));
-        if self.report(res).is_some() {
-            self.set_flash(format!("Exported to {}", path.display()));
-        }
-        cx.notify();
+    /// Everything as backup JSON (encrypted by the caller before writing).
+    pub fn backup_json(&self) -> anyhow::Result<zeroize::Zeroizing<String>> {
+        Ok(zeroize::Zeroizing::new(self.db.snapshot()?.to_json()?))
     }
 
-    pub fn load_import(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let res = Backup::read_from(&path);
-        if let Some(b) = self.report(res) {
-            self.pending_import = Some((path, b));
-        }
-        cx.notify();
-    }
-
-    pub fn cancel_import(&mut self, cx: &mut Context<Self>) {
-        self.pending_import = None;
-        cx.notify();
-    }
-
-    pub fn confirm_import(&mut self, replace: bool, cx: &mut Context<Self>) {
-        let Some((_, backup)) = self.pending_import.take() else { return };
+    /// Apply a backup that was read (and decrypted) by the Settings page.
+    pub fn import_backup(&mut self, backup: Backup, replace: bool, cx: &mut Context<Self>) {
         if replace {
             let r = self.db.backup_file();
             if self.report(r).is_none() {

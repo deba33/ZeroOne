@@ -35,10 +35,14 @@ struct DraggedTask {
     id: String,
     title: SharedString,
     color: u32,
+    /// Dragged from the Weekly view, where Alt + drop makes a copy.
+    copyable: bool,
 }
 
 impl Render for DraggedTask {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // Weekly view: holding Alt drops a copy instead of moving.
+        let copying = self.copyable && window.modifiers().alt;
         h_flex()
             .w(px(300.))
             .h(px(44.))
@@ -51,6 +55,8 @@ impl Render for DraggedTask {
             .child(div().w(px(3.)).h_full().bg(c(self.color)))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .px_3()
                     .text_sm()
                     .font_weight(FontWeight::BOLD)
@@ -58,6 +64,19 @@ impl Render for DraggedTask {
                     .truncate()
                     .child(self.title.clone()),
             )
+            .when(copying, |d| {
+                d.child(
+                    div()
+                        .mr_2()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .bg(c(th::ACCENT))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c(th::TEXT))
+                        .child("+ Copy"),
+                )
+            })
     }
 }
 
@@ -595,7 +614,8 @@ impl TodosView {
             );
         }
 
-        let drag = DraggedTask { id: t.id.clone(), title: t.title.clone().into(), color: prio.color() };
+        let drag =
+            DraggedTask { id: t.id.clone(), title: t.title.clone().into(), color: prio.color(), copyable: false };
         let (todo_edit, id_menu) = (t.clone(), t.id.clone());
         div()
             .id(SharedString::from(format!("card-{}", t.id)))
@@ -876,9 +896,13 @@ impl TodosView {
             .border_1()
             .border_color(c(if is_today { th::ACCENT } else { th::COLUMN }))
             .drag_over::<DraggedTask>(|style, _, _, _| style.border_color(c(th::ACCENT)).bg(c(0x2E2A38)))
-            .on_drop(cx.listener(move |this, d: &DraggedTask, _, cx| {
+            .on_drop(cx.listener(move |this, d: &DraggedTask, window, cx| {
                 let id = d.id.clone();
-                this.store.update(cx, |s, cx| s.reschedule(&id, day, cx));
+                if window.modifiers().alt {
+                    this.store.update(cx, |s, cx| s.duplicate_task(&id, day, cx));
+                } else {
+                    this.store.update(cx, |s, cx| s.reschedule(&id, day, cx));
+                }
             }))
             .child(header)
             .child(
@@ -910,7 +934,7 @@ impl TodosView {
         }
         let meta = parts.join("  ·  ");
 
-        let drag = DraggedTask { id: t.id.clone(), title: t.title.clone().into(), color: prio.color() };
+        let drag = DraggedTask { id: t.id.clone(), title: t.title.clone().into(), color: prio.color(), copyable: true };
         let (todo_edit, id_menu) = (t.clone(), t.id.clone());
         div()
             .id(SharedString::from(format!("wcard-{}", t.id)))

@@ -2,6 +2,7 @@ pub mod calendar;
 pub mod pomodoro_view;
 pub mod reminders_view;
 pub mod root;
+pub mod security_view;
 pub mod settings_view;
 pub mod task_modal;
 pub mod theme;

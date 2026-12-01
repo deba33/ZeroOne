@@ -1,6 +1,6 @@
 [package]
 name = "zeroone"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "ZeroOne - local-first Todo, Pomodoro and Reminders"
 license = "PolyForm-Noncommercial-1.0.0"
@@ -8,10 +8,13 @@ repository = "https://github.com/deba33/ZeroOne"
 
 [dependencies]
 anyhow = "1.0.105"
+argon2 = "0.6.0"
+chacha20poly1305 = "0.11.0"
 chrono = { version = "0.4.45", features = ["serde"] }
 directories = "6.0.0"
+getrandom = "0.4.3"
 gpui-kit = "=0.11.0"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.37", features = ["bundled", "serialize"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tauri-winrt-notification = "0.8.1"
@@ -19,6 +22,7 @@ tray-icon = "0.27.0"
 uuid = { version = "1.29.3", features = ["v4"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_Security"] }
 winreg = "0.56.0"
+zeroize = "1.9.2"
 
 [build-dependencies]
 embed-resource = "3.0.12"

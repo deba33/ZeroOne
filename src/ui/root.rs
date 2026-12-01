@@ -7,6 +7,7 @@ use gpui_kit::*;
 
 use super::pomodoro_view::PomodoroView;
 use super::reminders_view::RemindersView;
+use super::security_view::SecurityView;
 use super::settings_view::SettingsView;
 use super::theme::{self as th, c};
 use super::todos_view::TodosView;
@@ -44,6 +45,7 @@ pub struct RootView {
     pomodoro: Entity<PomodoroView>,
     reminders: Entity<RemindersView>,
     settings: Entity<SettingsView>,
+    security: Entity<SecurityView>,
     _sub: Subscription,
 }
 
@@ -74,6 +76,7 @@ impl RootView {
             pomodoro: cx.new(|cx| PomodoroView::new(window, cx)),
             reminders: cx.new(|cx| RemindersView::new(Box::new(open_task), window, cx)),
             settings: cx.new(|cx| SettingsView::new(window, cx)),
+            security: cx.new(|cx| SecurityView::new(window, cx)),
             _sub: cx.observe(&store, |_, _, cx| cx.notify()),
             store,
         }
@@ -163,8 +166,27 @@ impl Render for RootView {
             Page::Settings => self.settings.clone().into(),
         };
         let flash = self.store.read(cx).flash.as_ref().map(|(m, _)| m.clone());
+        let open = self.store.read(cx).is_open();
 
-        v_flex().size_full().bg(c(th::BG)).text_color(c(th::TEXT)).font_family(th::FONT).child(
+        // Any input counts as activity for the idle lock.
+        let activity = |this: &mut Self, cx: &mut Context<Self>| this.store.update(cx, |s, _| s.note_activity());
+        let root = v_flex()
+            .id("root")
+            .size_full()
+            .bg(c(th::BG))
+            .text_color(c(th::TEXT))
+            .font_family(th::FONT)
+            .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| activity(this, cx)))
+            .capture_any_mouse_down(cx.listener(move |this, _: &MouseDownEvent, _, cx| activity(this, cx)))
+            .capture_key_down(cx.listener(move |this, _: &KeyDownEvent, _, cx| activity(this, cx)))
+            .on_scroll(cx.listener(move |this, _: &ScrollEvent, _, cx| activity(this, cx)));
+
+        if !open {
+            // Not unlocked (or idle-locked): only the password screen is reachable.
+            return root.child(self.security.clone());
+        }
+
+        root.child(
             v_flex()
                 .flex_1()
                 .min_h_0()

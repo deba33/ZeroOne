@@ -229,6 +229,17 @@ impl Todo {
         self.status == TaskStatus::Done
     }
 
+    /// A new task for `date` with the same title, priority, time and reminder,
+    /// starting over in To Do (Alt + drag duplicate in the Weekly view).
+    pub fn fresh_copy(&self, date: NaiveDate) -> Todo {
+        let mut t = Todo::new(self.title.clone(), date);
+        t.notes = self.notes.clone();
+        t.priority = self.priority;
+        t.time_min = self.time_min;
+        t.reminder_offset = self.reminder_offset;
+        t
+    }
+
     pub fn prio(&self) -> Priority {
         Priority::from_i64(self.priority)
     }
@@ -444,6 +455,8 @@ pub struct Settings {
     pub auto_start_next: bool,
     pub start_with_windows: bool,
     pub sound: bool,
+    /// Lock the window after this many idle minutes (0 = never).
+    pub auto_lock_minutes: u32,
 }
 
 impl Default for Settings {
@@ -456,6 +469,7 @@ impl Default for Settings {
             auto_start_next: false,
             start_with_windows: false,
             sound: true,
+            auto_lock_minutes: 15,
         }
     }
 }
@@ -508,6 +522,28 @@ mod tests {
         for bad in ["a", "24", "25:00", "09:6", "09:60", "09:300", "12345", "9:3a", "::", "123:00", "2400"] {
             assert!(!is_partial_time(bad), "{bad:?} should be rejected");
         }
+    }
+
+    #[test]
+    fn fresh_copy_resets_progress() {
+        let d = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let mut t = Todo::new("gym", d);
+        t.priority = Priority::High as i64;
+        t.time_min = Some(19 * 60);
+        t.reminder_offset = Some(15);
+        t.status = TaskStatus::Done;
+        t.completed_at = Some(5);
+        t.pomodoros_done = 3;
+        t.reminder_fired_at = Some(9);
+        let next = d.succ_opt().unwrap();
+        let c = t.fresh_copy(next);
+        assert_ne!(c.id, t.id);
+        assert_eq!(
+            (c.title.as_str(), c.priority, c.time_min, c.reminder_offset),
+            ("gym", t.priority, t.time_min, Some(15))
+        );
+        assert_eq!((c.date, c.origin_date, c.status), (next, next, TaskStatus::Todo));
+        assert_eq!((c.completed_at, c.pomodoros_done, c.reminder_fired_at), (None, 0, None));
     }
 
     #[test]

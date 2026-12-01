@@ -1,56 +1,117 @@
-//! SQLite persistence. One file at `%APPDATA%\ZeroOne\data\zeroone.db`.
+//! SQLite persistence.
+//!
+//! The database lives in memory while ZeroOne is unlocked. Every change is
+//! written to disk as one encrypted file (`%APPDATA%\ZeroOne\data\zeroone.vault`,
+//! see [`crate::crypto`] and [`crate::vault`]); the plain SQLite file from
+//! older versions is only read once, to migrate it.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use chrono::NaiveDate;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, MAIN_DB, OptionalExtension, Row, params};
 
+use crate::crypto::{SecretKey, VAULT_MAGIC, atomic_write};
 use crate::model::*;
 
 const SCHEMA_VERSION: i64 = 2;
 
-pub struct Db {
-    conn: Connection,
-    path: Option<PathBuf>,
+/// Where and with which key the in-memory database is saved.
+struct VaultTarget {
+    path: PathBuf,
+    key: SecretKey,
 }
 
-pub fn data_dir() -> PathBuf {
-    directories::ProjectDirs::from("", "", "ZeroOne")
-        .map(|d| d.data_dir().to_path_buf())
-        .unwrap_or_else(|| PathBuf::from("."))
+pub struct Db {
+    conn: Connection,
+    /// `None` for scratch databases (tests, the locked placeholder): writes
+    /// stay in memory only.
+    vault: Option<VaultTarget>,
 }
 
 const TODO_COLS: &str = "id,title,notes,priority,status,date,origin_date,time_min,reminder_offset,reminder_fired_at,\
      carry_declined,completed_at,pomodoros_done,sort_order,created_at,updated_at";
 
 impl Db {
-    pub fn open_default() -> Result<Self> {
-        let dir = data_dir();
-        std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-        Self::open(&dir.join("zeroone.db"))
-    }
-
-    pub fn open(path: &Path) -> Result<Self> {
-        let conn = Connection::open(path)?;
-        let mut db = Self { conn, path: Some(path.to_path_buf()) };
+    /// An empty, unsaved database.
+    pub fn in_memory() -> Result<Self> {
+        let mut db = Self { conn: Connection::open_in_memory()?, vault: None };
         db.migrate()?;
         Ok(db)
     }
 
     #[cfg(test)]
     pub fn open_in_memory() -> Result<Self> {
-        let mut db = Self { conn: Connection::open_in_memory()?, path: None };
+        Self::in_memory()
+    }
+
+    /// Load a database image (decrypted vault contents) into memory and bring
+    /// its schema up to date.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        // Bytes 18/19 of the SQLite header are the file format versions; 2 means
+        // WAL mode. An in-memory database can't run in WAL mode, so SQLite refuses
+        // to open such an image ("unable to open database file"). Older versions
+        // of ZeroOne used WAL, so switch the copy to the normal journal (1).
+        let mut image = zeroize::Zeroizing::new(bytes.to_vec());
+        if image.len() >= 20 && image[18] == 2 && image[19] == 2 {
+            image[18] = 1;
+            image[19] = 1;
+        }
+        let mut conn = Connection::open_in_memory()?;
+        conn.deserialize_read_exact(MAIN_DB, &image[..], image.len(), false).context("load database image")?;
+        let mut db = Self { conn, vault: None };
         db.migrate()?;
         Ok(db)
     }
 
+    /// Read a plain SQLite file from an older version into memory. The file
+    /// itself is left untouched apart from folding in its WAL journal.
+    pub fn load_plain_file(path: &Path) -> Result<Self> {
+        let image = {
+            let conn = Connection::open(path).with_context(|| format!("open {}", path.display()))?;
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).ok();
+            conn.serialize(MAIN_DB)?.to_vec()
+        };
+        Self::from_bytes(&image)
+    }
+
+    /// The raw database image (what gets encrypted).
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        Ok(self.conn.serialize(MAIN_DB)?.to_vec())
+    }
+
+    /// Start saving to `path`, encrypted with `key`, and save now.
+    pub fn attach_vault(&mut self, path: PathBuf, key: SecretKey) -> Result<()> {
+        self.vault = Some(VaultTarget { path, key });
+        self.persist()
+    }
+
+    /// Re-encrypt with a new key (password change) and save.
+    pub fn set_key(&mut self, key: SecretKey) -> Result<()> {
+        let v = self.vault.as_mut().context("database has no vault")?;
+        v.key = key;
+        self.persist()
+    }
+
+    /// The key the vault is encrypted with (for password checks).
+    pub fn key(&self) -> Option<&SecretKey> {
+        self.vault.as_ref().map(|v| &v.key)
+    }
+
+    /// Encrypted file this database is saved to.
     pub fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
+        self.vault.as_ref().map(|v| v.path.as_path())
+    }
+
+    /// Write the whole database, encrypted, replacing the vault file atomically.
+    fn persist(&self) -> Result<()> {
+        let Some(v) = &self.vault else { return Ok(()) };
+        let image = zeroize::Zeroizing::new(self.to_bytes()?);
+        let sealed = v.key.seal(VAULT_MAGIC, &image)?;
+        atomic_write(&v.path, &sealed).with_context(|| format!("save {}", v.path.display()))
     }
 
     fn migrate(&mut self) -> Result<()> {
-        self.conn.pragma_update(None, "journal_mode", "WAL")?;
         self.conn.pragma_update(None, "foreign_keys", "ON")?;
         let version: i64 = self.conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let tx = self.conn.transaction()?;
@@ -141,12 +202,13 @@ impl Db {
     }
 
     pub fn upsert_todo(&self, t: &Todo) -> Result<()> {
-        upsert_todo(&self.conn, t)
+        upsert_todo(&self.conn, t)?;
+        self.persist()
     }
 
     pub fn delete_todo(&self, id: &str) -> Result<()> {
         self.conn.execute("DELETE FROM todos WHERE id=?1", [id])?;
-        Ok(())
+        self.persist()
     }
 
     pub fn increment_pomodoros(&self, todo_id: &str) -> Result<()> {
@@ -154,7 +216,7 @@ impl Db {
             "UPDATE todos SET pomodoros_done = pomodoros_done + 1, updated_at=?2 WHERE id=?1",
             params![todo_id, now_ts()],
         )?;
-        Ok(())
+        self.persist()
     }
 
     // ---------- subtasks ----------
@@ -168,18 +230,20 @@ impl Db {
     }
 
     pub fn upsert_subtask(&self, s: &Subtask) -> Result<()> {
-        upsert_subtask(&self.conn, s)
+        upsert_subtask(&self.conn, s)?;
+        self.persist()
     }
 
     pub fn delete_subtask(&self, id: &str) -> Result<()> {
         self.conn.execute("DELETE FROM subtasks WHERE id=?1", [id])?;
-        Ok(())
+        self.persist()
     }
 
     // ---------- pomodoro sessions ----------
 
     pub fn insert_session(&self, s: &PomodoroSession) -> Result<()> {
-        upsert_session(&self.conn, s)
+        upsert_session(&self.conn, s)?;
+        self.persist()
     }
 
     pub fn list_sessions(&self) -> Result<Vec<PomodoroSession>> {
@@ -221,12 +285,13 @@ impl Db {
     }
 
     pub fn upsert_reminder(&self, r: &Reminder) -> Result<()> {
-        upsert_reminder(&self.conn, r)
+        upsert_reminder(&self.conn, r)?;
+        self.persist()
     }
 
     pub fn delete_reminder(&self, id: &str) -> Result<()> {
         self.conn.execute("DELETE FROM reminders WHERE id=?1", [id])?;
-        Ok(())
+        self.persist()
     }
 
     // ---------- settings ----------
@@ -238,7 +303,8 @@ impl Db {
     }
 
     pub fn save_settings(&self, s: &Settings) -> Result<()> {
-        save_settings(&self.conn, s)
+        save_settings(&self.conn, s)?;
+        self.persist()
     }
 
     // ---------- bulk (export / import) ----------
@@ -307,14 +373,16 @@ impl Db {
             save_settings(&tx, &b.settings)?;
         }
         tx.commit()?;
-        Ok(())
+        self.persist()
     }
 
-    /// Copy the live database file next to itself as a `.bak`.
+    /// Save an encrypted copy of the current database next to the vault
+    /// (`zeroone.<timestamp>.vault.bak`), e.g. before "Replace all".
     pub fn backup_file(&self) -> Result<Option<PathBuf>> {
-        let Some(path) = &self.path else { return Ok(None) };
-        let bak = path.with_extension(format!("{}.bak", chrono::Local::now().format("%Y%m%d-%H%M%S")));
-        self.conn.execute("VACUUM INTO ?1", [bak.to_string_lossy()])?;
+        let Some(v) = &self.vault else { return Ok(None) };
+        let bak = v.path.with_extension(format!("{}.vault.bak", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+        let image = zeroize::Zeroizing::new(self.to_bytes()?);
+        atomic_write(&bak, &v.key.seal(VAULT_MAGIC, &image)?)?;
         Ok(Some(bak))
     }
 }
@@ -527,7 +595,7 @@ mod tests {
              PRAGMA user_version = 1;",
         )
         .unwrap();
-        let mut db = Db { conn, path: None };
+        let mut db = Db { conn, vault: None };
         db.migrate().unwrap();
         let todos = db.list_todos().unwrap();
         let a = todos.iter().find(|t| t.id == "a").unwrap();

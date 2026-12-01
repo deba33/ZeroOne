@@ -8,7 +8,26 @@ use gpui_kit::{AssetSource, Result, SharedString};
 
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
-    [BellPlus, CalendarSync, Clock, Download, Pencil, Repeat, RotateCcw, SkipForward, Timer, Trash, Upload, X]
+    [
+        BellPlus,
+        CalendarSync,
+        Clock,
+        Download,
+        Eye,
+        EyeOff,
+        FileLock,
+        FileText,
+        Lock,
+        Pencil,
+        Repeat,
+        RotateCcw,
+        SkipForward,
+        Timer,
+        Trash,
+        TriangleAlert,
+        Upload,
+        X
+    ]
 );
 
 pub struct AppAssets;

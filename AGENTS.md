@@ -48,13 +48,15 @@ Report results honestly. If you couldn't verify something visually, say so.
 | Path | Responsibility |
 |---|---|
 | `src/model.rs` | Plain data types (`Todo`, `Subtask`, `Reminder`, `Settings`, …) and pure helpers (time parsing, recurrence) |
-| `src/db.rs` | SQLite schema, migrations (`SCHEMA_VERSION`), CRUD, `apply_backup` |
-| `src/export.rs` | Versioned JSON backup (`BACKUP_SCHEMA_VERSION`) |
+| `src/db.rs` | In-memory SQLite: schema, migrations (`SCHEMA_VERSION`), CRUD, `apply_backup`; every write re-saves the encrypted vault |
+| `src/crypto.rs` | Argon2id key derivation, XChaCha20-Poly1305 sealed file format, atomic writes, password strength |
+| `src/vault.rs` | Encrypted database file: first-run setup (incl. migrating the old plain `zeroone.db`), unlock |
+| `src/export.rs` | Versioned JSON backup (`BACKUP_SCHEMA_VERSION`); exported encrypted as `.zob` |
 | `src/store.rs` | `Store` entity: single source of truth, scheduler tick (timer, reminders, tray) |
 | `src/pomodoro.rs` | Pure Pomodoro state machine |
 | `src/assets.rs` | Icon asset source (`ExtraIcons`) |
 | `src/platform/` | Windows integration: toasts, tray, autostart, single instance |
-| `src/ui/` | Views: `root`, `todos_view`, `task_modal`, `reminders_view`, `pomodoro_view`, `settings_view`, shared `calendar`, `theme` |
+| `src/ui/` | Views: `root`, `todos_view`, `task_modal`, `reminders_view`, `pomodoro_view`, `settings_view`, `security_view` (create password / unlock), shared `calendar`, `theme` |
 
 Views observe the `Store` and mutate it only through `Store` methods. Keep business logic out of views when it can live in `model`/`store` with a unit test.
 
@@ -73,6 +75,15 @@ Views observe the `Store` and mutate it only through `Store` methods. Keep busin
 - Schema changes: add a `if version < N` block in `Db::migrate`, bump `SCHEMA_VERSION`, and add a test that migrates an older database (see `migrates_v1_todos`).
 - Backup changes: bump `BACKUP_SCHEMA_VERSION`, keep `Backup::normalized` able to upgrade older files, add an import test (see `imports_v1_backup`).
 - Timestamps are Unix seconds (UTC); convert to local time only for display. Task dates are `NaiveDate`, times are minutes after midnight.
+
+## Encryption rules (do not weaken)
+
+- **Nothing user-related is written to disk unencrypted.** The database only reaches disk through `Db::persist` (sealed with `VAULT_MAGIC`); backups only as `.zob` (sealed with `BACKUP_MAGIC`). Never add plain exports, debug dumps, logs of task data, or `VACUUM INTO` plain copies.
+- **Every `Db` method that writes must end with `self.persist()`**, or the change is lost on restart.
+- **No password recovery, no backdoor, no stored or cached password/key on disk** (no "remember me", no DPAPI key cache). A forgotten password means the data is gone; that is intended.
+- **Argon2 runs off the UI thread** (`cx.background_executor().spawn`), since it takes about 0.5 s by design. Don't lower `KdfParams::DEFAULT`; use `KdfParams::TEST` only in tests.
+- Don't change the sealed file header layout without a new magic (`ZOVAULT2` / `ZOBACKP2`) and a migration path for the old one, with tests.
+- Before the first unlock, `Store` holds an empty scratch `Db` that is never saved. Don't let any code path write user data before `Store::attach_db`.
 
 ## Behavior rules worth preserving
 

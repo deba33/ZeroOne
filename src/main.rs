@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assets;
+mod crypto;
 mod db;
 mod export;
 mod model;
@@ -9,6 +10,7 @@ mod platform;
 mod pomodoro;
 mod store;
 mod ui;
+mod vault;
 
 use gpui_kit::*;
 
@@ -28,13 +30,9 @@ fn main() {
     };
     let start_minimized = std::env::args().any(|a| a == autostart::MINIMIZED_FLAG);
 
-    let db = match db::Db::open_default() {
-        Ok(db) => db,
-        Err(e) => {
-            eprintln!("Failed to open database: {e:#}");
-            std::process::exit(1);
-        }
-    };
+    // The data is encrypted: it opens only after the password is entered in
+    // the window (or created, on first launch).
+    let startup = vault::startup_state();
     notify::register_app_id();
 
     gpui_kit::application().with_assets(assets::AppAssets).run(move |cx| {
@@ -42,8 +40,7 @@ fn main() {
         // Keep running in the tray after the window closes.
         cx.set_quit_mode(QuitMode::Explicit);
 
-        let store = cx.new(|cx| Store::new(db, Some(show_rx), cx));
-        store.update(cx, |s, _| s.sync_autostart_flag());
+        let store = cx.new(|cx| Store::new(startup, Some(show_rx), cx));
         ui::theme::apply(cx);
         cx.set_global(StoreHandle(store.clone()));
         cx.set_global(MainWindow(None));
