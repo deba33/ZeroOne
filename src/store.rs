@@ -2,6 +2,7 @@
 //! window is closed to the tray) and owns the database, cached data, the
 //! Pomodoro timer, the reminder scheduler and the tray icon.
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -12,6 +13,7 @@ use gpui_kit::*;
 use crate::crypto::SecretKey;
 use crate::db::Db;
 use crate::export::Backup;
+use crate::habit::{Habit, HabitState, Ticks};
 use crate::model::Priority;
 use crate::model::*;
 use crate::platform::{
@@ -32,6 +34,18 @@ pub struct TaskInput {
     pub time_min: Option<i64>,
     pub reminder_offset: Option<i64>,
 }
+
+/// What the Add / Edit Habit modal submits.
+#[derive(Debug, Clone)]
+pub struct HabitInput {
+    pub name: String,
+    pub start: NaiveDate,
+    pub days: i64,
+    pub reminder_min: Option<i64>,
+}
+
+/// Ticks of a habit that has none.
+static NO_TICKS: Ticks = BTreeMap::new();
 
 /// One subtask row as edited in the task modal (`id` is `None` for new rows).
 #[derive(Debug, Clone)]
@@ -65,6 +79,10 @@ pub struct Store {
     pub todos: Vec<Todo>,
     pub subtasks: Vec<Subtask>,
     pub reminders: Vec<Reminder>,
+    pub habits: Vec<Habit>,
+    /// Habit id → its ticks.
+    habit_ticks: HashMap<String, Ticks>,
+    pub pocket: Vec<PocketItem>,
     pub settings: Settings,
     pub pomodoro: Pomodoro,
     pub focus_today: i64,
@@ -129,6 +147,9 @@ impl Store {
             todos: vec![],
             subtasks: vec![],
             reminders: vec![],
+            habits: vec![],
+            habit_ticks: HashMap::new(),
+            pocket: vec![],
             settings,
             pomodoro,
             focus_today: 0,
@@ -220,6 +241,12 @@ impl Store {
         self.todos = self.db.list_todos().unwrap_or_default();
         self.subtasks = self.db.list_subtasks().unwrap_or_default();
         self.reminders = self.db.list_reminders().unwrap_or_default();
+        self.habits = self.db.list_habits().unwrap_or_default();
+        self.habit_ticks.clear();
+        for t in self.db.list_habit_ticks().unwrap_or_default() {
+            self.habit_ticks.entry(t.habit_id).or_default().insert(t.date, t.ticked_at);
+        }
+        self.pocket = self.db.list_pocket().unwrap_or_default();
         self.focus_today = self.db.focus_count_since(start_of_today()).unwrap_or(0);
         self.sessions_today = self.db.sessions_since(start_of_today()).unwrap_or_default();
     }
@@ -269,6 +296,7 @@ impl Store {
 
         self.check_reminders(cx);
         self.check_task_reminders(cx);
+        self.check_habit_reminders(cx);
 
         // Idle lock: hide the UI behind the password, keep everything running.
         let idle_limit = Duration::from_secs(self.settings.auto_lock_minutes as u64 * 60);
@@ -424,6 +452,205 @@ impl Store {
             let r = self.db.upsert_todo(&t);
             self.report(r);
         }
+        self.reload();
+        cx.notify();
+    }
+
+    /// Daily habit reminders. A day that is already ticked is skipped quietly.
+    fn check_habit_reminders(&mut self, cx: &mut Context<Self>) {
+        let now = now_ts();
+        let due: Vec<(Habit, Timestamp)> =
+            self.habits.iter().filter_map(|h| h.due_reminder(now).map(|at| (h.clone(), at))).collect();
+        if due.is_empty() {
+            return;
+        }
+        let today = today();
+        for (mut h, at) in due {
+            if !self.ticks_of(&h.id).contains_key(&today) {
+                let title = if now - at > 120 { format!("Missed: {}", h.name) } else { h.name.clone() };
+                let day_n = (today - h.start).num_days() + 1;
+                let body = format!("Habit · day {day_n} of {} · tick it in Habits", h.days);
+                notify::toast(title, body, self.settings.sound);
+            }
+            h.reminder_fired_on = Some(today);
+            let r = self.db.upsert_habit(&h);
+            self.report(r);
+        }
+        self.reload();
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------
+    // Habits
+    // ------------------------------------------------------------------
+
+    pub fn habit(&self, id: &str) -> Option<&Habit> {
+        self.habits.iter().find(|h| h.id == id)
+    }
+
+    pub fn ticks_of(&self, habit_id: &str) -> &Ticks {
+        self.habit_ticks.get(habit_id).unwrap_or(&NO_TICKS)
+    }
+
+    pub fn habit_state(&self, h: &Habit) -> HabitState {
+        h.state(self.ticks_of(&h.id), today())
+    }
+
+    /// Habits that ended below 100% and wait for Restart / Skip, oldest end first.
+    pub fn unfinished_habits(&self) -> Vec<Habit> {
+        let mut v: Vec<Habit> =
+            self.habits.iter().filter(|h| self.habit_state(h) == HabitState::Unfinished).cloned().collect();
+        v.sort_by_key(|h| h.end());
+        v
+    }
+
+    /// Habit reminders still to come, with when they fire next.
+    pub fn pending_habit_reminders(&self) -> Vec<(Habit, Timestamp)> {
+        let now = now_ts();
+        self.habits
+            .iter()
+            .filter_map(|h| h.next_reminder(self.ticks_of(&h.id), now).map(|at| (h.clone(), at)))
+            .collect()
+    }
+
+    pub fn add_habit(&mut self, input: HabitInput, cx: &mut Context<Self>) {
+        let name = input.name.trim();
+        if name.is_empty() {
+            return;
+        }
+        let mut h = Habit::new(name, input.start, input.days);
+        h.reminder_min = input.reminder_min;
+        h.settle_reminder(now_ts());
+        let r = self.db.upsert_habit(&h);
+        if self.report(r).is_some() {
+            self.set_flash(format!(
+                "Tracking \"{}\" for {} days, until {}",
+                h.name,
+                h.days,
+                h.end().format("%a %-d %b")
+            ));
+        }
+        self.reload();
+        cx.notify();
+    }
+
+    pub fn edit_habit(&mut self, id: &str, input: HabitInput, cx: &mut Context<Self>) {
+        let Some(mut h) = self.habit(id).cloned() else { return };
+        let reminder_changed = h.reminder_min != input.reminder_min || h.start != input.start;
+        h.name = input.name.trim().to_string();
+        h.start = input.start;
+        h.days = input.days.clamp(1, crate::habit::MAX_DAYS);
+        h.reminder_min = input.reminder_min;
+        if reminder_changed {
+            h.settle_reminder(now_ts());
+        }
+        h.updated_at = now_ts();
+        let r = self.db.upsert_habit(&h);
+        self.report(r);
+        self.reload();
+        cx.notify();
+    }
+
+    pub fn delete_habit(&mut self, id: &str, cx: &mut Context<Self>) {
+        let r = self.db.delete_habit(id);
+        self.report(r);
+        self.reload();
+        cx.notify();
+    }
+
+    /// Tick or untick a day. Only today and earlier days inside the habit's
+    /// range can be ticked; a closed (incomplete) habit stays as it is.
+    pub fn toggle_habit_day(&mut self, habit_id: &str, date: NaiveDate, cx: &mut Context<Self>) {
+        let Some(h) = self.habit(habit_id) else { return };
+        if !h.contains(date) || date > today() || h.closed_incomplete {
+            return;
+        }
+        let ticked = self.ticks_of(habit_id).contains_key(&date);
+        let r = self.db.set_habit_tick(habit_id, date, (!ticked).then(now_ts));
+        self.report(r);
+        self.reload();
+        cx.notify();
+    }
+
+    /// Unfinished habit: keep it as incomplete history.
+    pub fn skip_habit(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(mut h) = self.habit(id).cloned() else { return };
+        h.closed_incomplete = true;
+        h.updated_at = now_ts();
+        let r = self.db.upsert_habit(&h);
+        if self.report(r).is_some() {
+            self.set_flash(format!("Saved \"{}\" as incomplete", h.name));
+        }
+        self.reload();
+        cx.notify();
+    }
+
+    /// Unfinished habit: keep this run as incomplete and start it again today.
+    pub fn restart_habit(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(mut old) = self.habit(id).cloned() else { return };
+        let now = now_ts();
+        old.closed_incomplete = true;
+        old.updated_at = now;
+        let new = old.restart(today(), now);
+        let r = self.db.upsert_habit(&old).and_then(|_| self.db.upsert_habit(&new));
+        if self.report(r).is_some() {
+            self.set_flash(format!(
+                "Restarted \"{}\" for {} days, until {}",
+                new.name,
+                new.days,
+                new.end().format("%a %-d %b")
+            ));
+        }
+        self.reload();
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------
+    // Pocket
+    // ------------------------------------------------------------------
+
+    pub fn pocket_item(&self, id: &str) -> Option<&PocketItem> {
+        self.pocket.iter().find(|p| p.id == id)
+    }
+
+    /// Categories in use, sorted, each spelled as first typed. There are no
+    /// built-in ones: a category exists while an item uses it.
+    pub fn pocket_categories(&self) -> Vec<String> {
+        let mut v: Vec<String> = Vec::new();
+        for p in self.pocket.iter().rev() {
+            let cat = p.category.trim();
+            if !cat.is_empty() && !v.iter().any(|c| c.eq_ignore_ascii_case(cat)) {
+                v.push(cat.to_string());
+            }
+        }
+        v.sort_by_key(|c| c.to_lowercase());
+        v
+    }
+
+    /// Reuse an existing category's spelling when only the case differs.
+    fn canonical_category(&self, cat: &str) -> String {
+        let cat = cat.trim();
+        self.pocket_categories().into_iter().find(|c| c.eq_ignore_ascii_case(cat)).unwrap_or_else(|| cat.to_string())
+    }
+
+    /// Insert or update a Pocket item; returns its id.
+    pub fn save_pocket(&mut self, mut item: PocketItem, cx: &mut Context<Self>) -> Option<String> {
+        item.name = item.name.trim().to_string();
+        item.description = item.description.trim().to_string();
+        item.category = self.canonical_category(&item.category);
+        if self.pocket_item(&item.id).is_some() {
+            item.updated_at = now_ts();
+        }
+        let r = self.db.upsert_pocket(&item);
+        let ok = self.report(r).is_some();
+        self.reload();
+        cx.notify();
+        ok.then_some(item.id)
+    }
+
+    pub fn delete_pocket(&mut self, id: &str, cx: &mut Context<Self>) {
+        let r = self.db.delete_pocket(id);
+        self.report(r);
         self.reload();
         cx.notify();
     }
@@ -823,11 +1050,13 @@ impl Store {
                 self.pomodoro = Pomodoro::new(&self.settings);
             }
             self.set_flash(format!(
-                "Imported {} tasks, {} subtasks, {} reminders, {} sessions ({})",
+                "Imported {} tasks, {} subtasks, {} reminders, {} sessions, {} habits, {} Pocket items ({})",
                 backup.todos.len(),
                 backup.subtasks.len(),
                 backup.reminders.len(),
                 backup.pomodoro_sessions.len(),
+                backup.habits.len(),
+                backup.pocket_items.len(),
                 if replace { "replaced" } else { "merged" }
             ));
         }

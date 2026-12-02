@@ -445,6 +445,118 @@ impl Reminder {
     }
 }
 
+/// What a Pocket item holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PocketKind {
+    /// A web address, opened in the browser (never fetched by ZeroOne).
+    Link,
+    /// Plain text stored in the database.
+    Text,
+    /// The path of a local file (the file itself isn't copied or read).
+    File,
+}
+
+impl PocketKind {
+    pub const ALL: [PocketKind; 3] = [Self::Link, Self::Text, Self::File];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Link => "link",
+            Self::Text => "text",
+            Self::File => "file",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "text" => Self::Text,
+            "file" => Self::File,
+            _ => Self::Link,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Link => "Link",
+            Self::Text => "Text",
+            Self::File => "File",
+        }
+    }
+
+    pub fn plural(self) -> &'static str {
+        match self {
+            Self::Link => "Links",
+            Self::Text => "Texts",
+            Self::File => "Files",
+        }
+    }
+}
+
+/// Longest text a Pocket text item may hold (SQLite itself allows ~1 GB).
+pub const POCKET_TEXT_MAX: usize = 100_000;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PocketItem {
+    pub id: String,
+    pub kind: PocketKind,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// User-defined label; empty = none.
+    #[serde(default)]
+    pub category: String,
+    /// The URL, the text, or the file path.
+    pub content: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+impl PocketItem {
+    pub fn new(kind: PocketKind, name: impl Into<String>, content: impl Into<String>) -> Self {
+        let now = now_ts();
+        Self {
+            id: new_id(),
+            kind,
+            name: name.into(),
+            description: String::new(),
+            category: String::new(),
+            content: content.into(),
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    /// Search: every word of `query` appears (ignoring case) in the name,
+    /// description, category, or the URL / text / path.
+    pub fn matches(&self, query: &str) -> bool {
+        let hay = [&self.name, &self.description, &self.category, &self.content].map(|s| s.to_lowercase());
+        query.to_lowercase().split_whitespace().all(|word| hay.iter().any(|h| h.contains(word)))
+    }
+}
+
+/// "gpui.rs" → "https://gpui.rs"; anything with a scheme stays as typed.
+pub fn normalize_url(s: &str) -> String {
+    let s = s.trim();
+    if s.is_empty() || s.contains("://") || s.starts_with("mailto:") { s.to_string() } else { format!("https://{s}") }
+}
+
+/// A URL without its scheme and trailing slash, for compact display.
+pub fn short_url(s: &str) -> String {
+    let s = s.split_once("://").map_or(s, |(_, rest)| rest);
+    s.trim_end_matches('/').to_string()
+}
+
+/// Number of characters as the user sees them.
+pub fn char_count(s: &str) -> usize {
+    s.chars().count()
+}
+
+/// A file name without its extension ("Tax return 2025.pdf" → "Tax return 2025").
+pub fn file_stem_name(path: &str) -> String {
+    std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -555,6 +667,33 @@ mod tests {
         t.reminder_offset = Some(15);
         let at = t.reminder_at().unwrap();
         assert_eq!(to_local(at).format("%Y-%m-%d %H:%M").to_string(), "2026-11-29 09:45");
+    }
+
+    #[test]
+    fn pocket_search_matches_all_words_anywhere() {
+        let mut p = PocketItem::new(PocketKind::Link, "Rust async book", "https://rust-lang.github.io/async-book/");
+        p.description = "Async programming".into();
+        p.category = "Learning".into();
+        assert!(p.matches("rust"));
+        assert!(p.matches("ASYNC learning"));
+        assert!(p.matches("github.io"));
+        assert!(p.matches("   "));
+        assert!(!p.matches("rust python"));
+    }
+
+    #[test]
+    fn urls() {
+        assert_eq!(normalize_url(" gpui.rs "), "https://gpui.rs");
+        assert_eq!(normalize_url("http://x.org/a"), "http://x.org/a");
+        assert_eq!(normalize_url("mailto:me@x.org"), "mailto:me@x.org");
+        assert_eq!(short_url("https://rust-lang.github.io/async-book/"), "rust-lang.github.io/async-book");
+    }
+
+    #[test]
+    fn file_names_without_extension() {
+        assert_eq!(file_stem_name(r"D:\Documents\Taxes\Tax return 2025.pdf"), "Tax return 2025");
+        assert_eq!(file_stem_name(r"C:\notes"), "notes");
+        assert_eq!(char_count("héllo"), 5);
     }
 
     #[test]

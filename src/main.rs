@@ -5,6 +5,7 @@ mod assets;
 mod crypto;
 mod db;
 mod export;
+mod habit;
 mod model;
 mod platform;
 mod pomodoro;

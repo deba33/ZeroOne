@@ -5,7 +5,7 @@
 <h1 align="center">ZeroOne</h1>
 
 <p align="center">
-  A small, fast, <b>fully offline</b> desktop planner for Windows — to-dos, reminders and a Pomodoro timer in one obsidian-dark window.
+  A small, fast, <b>fully offline</b> desktop planner for Windows — to-dos, reminders, a Pomodoro timer, habits and a pocket for links, notes and files in one obsidian-dark window.
 </p>
 
 <p align="center">
@@ -41,6 +41,17 @@ Built in **Rust** with **[GPUI](https://gpui.rs)** (the GPU-accelerated UI frame
 - Focus / short break / long break cycle with a big timer, progress bar and cycle tracker.
 - Link the timer to a task — finished focus sessions are counted on the task.
 - **Today** panel with focus stats and a session log; timer lengths and auto-start right next to the timer.
+
+### 📅 Habits
+- **Month grid** — your habits down the side, the days of the month across; click today or an earlier day to tick it.
+- Each habit runs for a set number of days (at least 7; quick picks 21 / 63 / 183), with an optional **daily reminder** that shows up in Reminders and skips days you've already ticked.
+- **Late ticks** — a day ticked after noon the next day shows orange and counts as ¾. Only a habit with every day ticked on time is *Completed*; otherwise ZeroOne asks whether to **restart** it or keep it as incomplete.
+- **Progress** page — a year-long activity graph, best streak, on-time rate, and lists of running and finished habits.
+
+### 📌 Pocket
+- Save **links** (opened in your browser, never fetched by ZeroOne), **texts** (up to 100,000 characters) and **shortcuts to local files**.
+- Name, optional description and your own **categories**; newest first, filter by type or category, **search** everything (Ctrl+F).
+- Files are only linked, never copied. If one is moved or deleted, Pocket marks it and offers **Relocate** or **Remove**.
 
 ### 🔒 Security
 - **Encrypted at rest** — the database is encrypted with your password; ZeroOne asks for it each time it starts.
@@ -121,7 +132,8 @@ installer/zeroone.iss  Inno Setup script
 build.rs               embeds the icon and version info into the exe
 src/
 ├── main.rs            app start-up: single instance, window, tray, theme
-├── model.rs           tasks, subtasks, reminders, settings, time helpers
+├── model.rs           tasks, subtasks, reminders, Pocket items, settings, time helpers
+├── habit.rs           habit rules: ranges, late ticks, scores, streaks, reminders
 ├── db.rs              in-memory SQLite: schema + migrations, CRUD, encrypted save
 ├── crypto.rs          Argon2id key derivation, XChaCha20-Poly1305 file format
 ├── vault.rs           encrypted database file: setup, unlock, migration
@@ -136,6 +148,10 @@ src/
     ├── task_modal.rs      add / edit task (with subtasks)
     ├── reminders_view.rs  reminders timeline + add / edit panel
     ├── pomodoro_view.rs   timer, working-on, today panel
+    ├── habits_view.rs     habit month grid, Progress page, restart / skip prompt
+    ├── habit_modal.rs     add / edit habit
+    ├── pocket_view.rs     Pocket list, filters, search, detail panel
+    ├── pocket_modal.rs    add / edit Pocket item
     ├── security_view.rs   create-password and unlock screens
     ├── settings_view.rs   general toggles, security, encrypted backups
     ├── calendar.rs        shared month calendar dropdown
@@ -148,7 +164,7 @@ src/
 
 ## Roadmap
 
-Phase 1 (ToDo, Reminders, Pomodoro) is complete. Ideas for later phases are welcome as issues.
+Phase 1 (ToDo, Reminders, Pomodoro) is complete; Phase 2 adds Habits and Pocket. Ideas for later phases are welcome as issues.
 
 ---
 

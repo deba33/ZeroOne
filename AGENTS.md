@@ -47,7 +47,8 @@ Report results honestly. If you couldn't verify something visually, say so.
 
 | Path | Responsibility |
 |---|---|
-| `src/model.rs` | Plain data types (`Todo`, `Subtask`, `Reminder`, `Settings`, …) and pure helpers (time parsing, recurrence) |
+| `src/model.rs` | Plain data types (`Todo`, `Subtask`, `Reminder`, `PocketItem`, `Settings`, …) and pure helpers (time parsing, recurrence, URLs) |
+| `src/habit.rs` | `Habit` / `HabitTick` and the habit rules: ranges, late ticks (after noon next day, worth 0.75), strict completion, streaks, graph levels, daily reminder timing |
 | `src/db.rs` | In-memory SQLite: schema, migrations (`SCHEMA_VERSION`), CRUD, `apply_backup`; every write re-saves the encrypted vault |
 | `src/crypto.rs` | Argon2id key derivation, XChaCha20-Poly1305 sealed file format, atomic writes, password strength |
 | `src/vault.rs` | Encrypted database file: first-run setup (incl. migrating the old plain `zeroone.db`), unlock |
@@ -56,7 +57,7 @@ Report results honestly. If you couldn't verify something visually, say so.
 | `src/pomodoro.rs` | Pure Pomodoro state machine |
 | `src/assets.rs` | Icon asset source (`ExtraIcons`) |
 | `src/platform/` | Windows integration: toasts, tray, autostart, single instance |
-| `src/ui/` | Views: `root`, `todos_view`, `task_modal`, `reminders_view`, `pomodoro_view`, `settings_view`, `security_view` (create password / unlock), shared `calendar`, `theme` |
+| `src/ui/` | Views: `root`, `todos_view`, `task_modal`, `reminders_view`, `pomodoro_view`, `habits_view` + `habit_modal`, `pocket_view` + `pocket_modal`, `settings_view`, `security_view` (create password / unlock), shared `calendar`, `theme` |
 
 Views observe the `Store` and mutate it only through `Store` methods. Keep business logic out of views when it can live in `model`/`store` with a unit test.
 
@@ -91,6 +92,8 @@ Views observe the `Store` and mutate it only through `Store` methods. Keep busin
 - Checking the first subtask moves a *To Do* task to *In Progress*. Nothing ever moves a task to *Done* automatically.
 - Unfinished tasks from earlier days trigger a one-time carry-over prompt; "No" marks them `carry_declined`.
 - Weeks run Sunday → Saturday.
+- Habits: "Track for" is at least 7 days; future days can't be ticked; a tick made after noon the next day is late (orange, worth 0.75); only all-on-time is *Completed*; anything less asks Restart / Skip. Habit reminders are derived from the habit (not stored as `Reminder` rows) and skip ticked days.
+- Pocket: never fetch links or read file contents (file items are a path only). No built-in categories; texts are capped at 100,000 characters.
 - Closing the window hides to the tray when a tray icon exists.
 
 ## Commits and PRs

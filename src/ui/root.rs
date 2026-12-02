@@ -5,6 +5,8 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::habits_view::HabitsView;
+use super::pocket_view::PocketView;
 use super::pomodoro_view::PomodoroView;
 use super::reminders_view::RemindersView;
 use super::security_view::SecurityView;
@@ -22,17 +24,21 @@ pub enum Page {
     Todos,
     Reminders,
     Pomodoro,
+    Habits,
+    Pocket,
     Settings,
 }
 
 impl Page {
-    const TABS: [Page; 3] = [Page::Todos, Page::Reminders, Page::Pomodoro];
+    const TABS: [Page; 5] = [Page::Todos, Page::Reminders, Page::Pomodoro, Page::Habits, Page::Pocket];
 
     fn label(self) -> &'static str {
         match self {
             Page::Todos => "ToDo",
             Page::Reminders => "Reminders",
             Page::Pomodoro => "Pomodoro",
+            Page::Habits => "Habits",
+            Page::Pocket => "Pocket",
             Page::Settings => "Settings",
         }
     }
@@ -44,6 +50,8 @@ pub struct RootView {
     todos: Entity<TodosView>,
     pomodoro: Entity<PomodoroView>,
     reminders: Entity<RemindersView>,
+    habits: Entity<HabitsView>,
+    pocket: Entity<PocketView>,
     settings: Entity<SettingsView>,
     security: Entity<SecurityView>,
     _sub: Subscription,
@@ -70,11 +78,22 @@ impl RootView {
                 root.update(cx, |r, cx| r.set_page(Page::Todos, cx));
             }
         };
+        // "Open habit" in Reminders: the Habits grid at the current month.
+        let habits = cx.new(|cx| HabitsView::new(window, cx));
+        let (root3, habits2) = (cx.entity().downgrade(), habits.downgrade());
+        let open_habits = move |_: &mut Window, cx: &mut App| {
+            let _ = habits2.update(cx, |h, cx| h.show_today(cx));
+            if let Some(root) = root3.upgrade() {
+                root.update(cx, |r, cx| r.set_page(Page::Habits, cx));
+            }
+        };
         Self {
             page: Page::Todos,
             todos,
             pomodoro: cx.new(|cx| PomodoroView::new(window, cx)),
-            reminders: cx.new(|cx| RemindersView::new(Box::new(open_task), window, cx)),
+            reminders: cx.new(|cx| RemindersView::new(Box::new(open_task), Box::new(open_habits), window, cx)),
+            habits,
+            pocket: cx.new(|cx| PocketView::new(window, cx)),
             settings: cx.new(|cx| SettingsView::new(window, cx)),
             security: cx.new(|cx| SecurityView::new(window, cx)),
             _sub: cx.observe(&store, |_, _, cx| cx.notify()),
@@ -83,6 +102,14 @@ impl RootView {
     }
 
     fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        if page == Page::Habits && self.page != Page::Habits {
+            // unfinished habits put off with "Ask me later" ask again
+            self.habits.update(cx, |h, cx| h.shown(cx));
+        }
+        if page == Page::Pocket && self.page != Page::Pocket {
+            // look for moved or deleted files again
+            self.pocket.update(cx, |p, cx| p.shown(cx));
+        }
         self.page = page;
         cx.notify();
     }
@@ -163,6 +190,8 @@ impl Render for RootView {
             Page::Todos => self.todos.clone().into(),
             Page::Pomodoro => self.pomodoro.clone().into(),
             Page::Reminders => self.reminders.clone().into(),
+            Page::Habits => self.habits.clone().into(),
+            Page::Pocket => self.pocket.clone().into(),
             Page::Settings => self.settings.clone().into(),
         };
         let flash = self.store.read(cx).flash.as_ref().map(|(m, _)| m.clone());
