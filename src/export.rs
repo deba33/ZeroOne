@@ -4,10 +4,12 @@ use anyhow::{Result, bail};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
+use crate::habit::{Habit, HabitTick};
 use crate::model::*;
 
-/// 1 = flat todos; 2 = kanban tasks (status, date, time, reminder offset) + subtasks.
-pub const BACKUP_SCHEMA_VERSION: u32 = 2;
+/// 1 = flat todos; 2 = kanban tasks (status, date, time, reminder offset) + subtasks;
+/// 3 = habits with their ticks, and Pocket items.
+pub const BACKUP_SCHEMA_VERSION: u32 = 3;
 const APP_TAG: &str = "ZeroOne";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -25,6 +27,12 @@ pub struct Backup {
     pub reminders: Vec<Reminder>,
     #[serde(default)]
     pub settings: Settings,
+    #[serde(default)]
+    pub habits: Vec<Habit>,
+    #[serde(default)]
+    pub habit_ticks: Vec<HabitTick>,
+    #[serde(default)]
+    pub pocket_items: Vec<PocketItem>,
 }
 
 impl Backup {
@@ -44,6 +52,9 @@ impl Backup {
             pomodoro_sessions,
             reminders,
             settings,
+            habits: vec![],
+            habit_ticks: vec![],
+            pocket_items: vec![],
         }
     }
 
@@ -122,6 +133,13 @@ mod tests {
         })
         .unwrap();
         db.save_settings(&Settings { focus_minutes: 40, ..Default::default() }).unwrap();
+        let mut h = Habit::new("walk", day(), 21);
+        h.reminder_min = Some(420);
+        db.upsert_habit(&h).unwrap();
+        db.set_habit_tick(&h.id, day(), Some(1_764_400_000)).unwrap();
+        let mut p = PocketItem::new(PocketKind::Link, "docs", "https://gpui.rs");
+        p.category = "Learning".into();
+        db.upsert_pocket(&p).unwrap();
         db
     }
 
@@ -142,6 +160,20 @@ mod tests {
         assert_eq!(a.reminders, b.reminders);
         assert_eq!(a.pomodoro_sessions, b.pomodoro_sessions);
         assert_eq!(b.settings.focus_minutes, 40);
+        assert_eq!((a.habits.len(), a.habit_ticks.len(), a.pocket_items.len()), (1, 1, 1));
+        assert_eq!(a.habits, b.habits);
+        assert_eq!(a.habit_ticks, b.habit_ticks);
+        assert_eq!(a.pocket_items, b.pocket_items);
+    }
+
+    #[test]
+    fn imports_v2_backup_without_phase_2_data() {
+        let json = r#"{"app":"ZeroOne","schema_version":2,"exported_at":0,"todos":[],"settings":{}}"#;
+        let b = Backup::from_json(json).unwrap();
+        assert!(b.habits.is_empty() && b.habit_ticks.is_empty() && b.pocket_items.is_empty());
+        let mut db = sample_db();
+        db.apply_backup(&b, false).unwrap();
+        assert_eq!(db.list_habits().unwrap().len(), 1);
     }
 
     #[test]

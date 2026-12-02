@@ -101,15 +101,60 @@ fn create_in(dir: &Path, password: &str, params: KdfParams) -> Result<Db> {
     Db::from_bytes(&image).context("verify the encrypted database")?;
 
     if had_legacy {
-        for name in [LEGACY_FILE, "zeroone.db-wal", "zeroone.db-shm"] {
-            let p = dir.join(name);
-            if p.exists() {
-                std::fs::remove_file(&p).with_context(|| format!("remove {}", p.display()))?;
-            }
+        // The data is safely encrypted now. If the plain copy can't be removed
+        // (e.g. another program holds it), don't fail setup: Settings offers
+        // to delete it later.
+        if let Err(e) = remove_legacy_in(dir) {
+            eprintln!("{e:#}");
         }
-        encrypt_old_backups(dir, &key)?;
+        if let Err(e) = encrypt_old_backups(dir, &key) {
+            eprintln!("encrypt old backups: {e:#}");
+        }
     }
     Ok(db)
+}
+
+/// Plain database files written by versions before encryption.
+const LEGACY_FILES: [&str; 3] = [LEGACY_FILE, "zeroone.db-wal", "zeroone.db-shm"];
+
+/// Plain files from older versions still lying next to the encrypted
+/// database (only reported once the encrypted one exists).
+pub fn legacy_leftovers() -> Vec<PathBuf> {
+    legacy_leftovers_in(&data_dir())
+}
+
+fn legacy_leftovers_in(dir: &Path) -> Vec<PathBuf> {
+    if !dir.join(VAULT_FILE).exists() {
+        return vec![];
+    }
+    LEGACY_FILES.iter().map(|n| dir.join(n)).filter(|p| p.exists()).collect()
+}
+
+/// Delete the plain files, retrying a few times: antivirus or the search
+/// indexer may hold them for a moment. Blocks for up to ~3 s; call it off the
+/// UI thread. Refuses while there is no encrypted database.
+pub fn remove_legacy() -> Result<()> {
+    remove_legacy_in(&data_dir())
+}
+
+fn remove_legacy_in(dir: &Path) -> Result<()> {
+    if !dir.join(VAULT_FILE).exists() {
+        bail!("No encrypted database yet; keeping the old one.");
+    }
+    let mut failed = None;
+    for attempt in 1..=5u64 {
+        failed = None;
+        for p in legacy_leftovers_in(dir) {
+            if let Err(e) = std::fs::remove_file(&p) {
+                failed = Some(anyhow::anyhow!("Can't delete {}: {e}", p.display()));
+            }
+        }
+        if failed.is_none() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200 * attempt));
+    }
+    Err(failed.unwrap_or_else(|| anyhow::anyhow!("Can't delete the old database")))
 }
 
 /// Older versions saved plain `zeroone.<timestamp>.bak` copies before a
@@ -196,6 +241,23 @@ mod tests {
         let bak = std::fs::read(dir.0.join("zeroone.20261130-120000.vault.bak")).unwrap();
         assert!(crypto::is_sealed(VAULT_MAGIC, &bak));
         assert_eq!(startup_state_in(&dir.0), Startup::Locked);
+    }
+
+    #[test]
+    fn leftover_plain_files_are_found_and_removed() {
+        let dir = TempDir::new("leftover");
+        std::fs::write(dir.0.join(LEGACY_FILE), b"plain").unwrap();
+        // without an encrypted database nothing is touched
+        assert!(legacy_leftovers_in(&dir.0).is_empty());
+        assert!(remove_legacy_in(&dir.0).is_err());
+        assert!(dir.0.join(LEGACY_FILE).exists());
+
+        std::fs::write(dir.0.join(VAULT_FILE), b"sealed").unwrap();
+        std::fs::write(dir.0.join("zeroone.db-wal"), b"wal").unwrap();
+        assert_eq!(legacy_leftovers_in(&dir.0).len(), 2);
+        remove_legacy_in(&dir.0).unwrap();
+        assert!(legacy_leftovers_in(&dir.0).is_empty());
+        assert!(dir.0.join(VAULT_FILE).exists());
     }
 
     #[test]

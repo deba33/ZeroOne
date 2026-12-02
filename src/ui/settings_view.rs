@@ -114,6 +114,9 @@ pub struct SettingsView {
     _sub: Subscription,
     _dialog_subs: Vec<Subscription>,
     _task: Option<Task<()>>,
+    /// Deleting the old plain database is in progress.
+    cleaning: bool,
+    _cleanup: Option<Task<()>>,
 }
 
 impl SettingsView {
@@ -125,7 +128,75 @@ impl SettingsView {
             dialog: None,
             _dialog_subs: vec![],
             _task: None,
+            cleaning: false,
+            _cleanup: None,
         }
+    }
+
+    /// Delete the plain database left by an older version (retries off the UI thread).
+    fn delete_legacy(&mut self, cx: &mut Context<Self>) {
+        if self.cleaning {
+            return;
+        }
+        self.cleaning = true;
+        cx.notify();
+        let job = cx.background_executor().spawn(async { crate::vault::remove_legacy() });
+        self._cleanup = Some(cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.cleaning = false;
+                let msg = match result {
+                    Ok(()) => "Old unencrypted copy deleted.".to_string(),
+                    Err(e) => format!("{e:#}. Close any program using it and try again."),
+                };
+                this.store.update(cx, |s, cx| {
+                    s.set_flash(msg);
+                    cx.notify();
+                });
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Notice shown while an unencrypted database from an older version is
+    /// still on disk next to the encrypted one.
+    fn render_legacy_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let leftovers = crate::vault::legacy_leftovers();
+        let first = leftovers.first()?;
+        Some(
+            h_flex()
+                .items_start()
+                .gap(px(10.))
+                .p_3()
+                .bg(gpui_kit::rgba(0xD4A72C14))
+                .border_1()
+                .border_color(c(WARN))
+                .child(Icon::new(IconName::TriangleAlert).size(px(16.)).text_color(c(WARN)))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .text_xs()
+                        .text_color(c(th::TEXT_SOFT))
+                        .child("An old, unencrypted copy of your data is still on this PC:")
+                        .child(div().text_color(c(th::TEXT_DIM)).child(first.display().to_string()))
+                        .child("Your data is safe in the encrypted database, so this copy isn't needed any more."),
+                )
+                .child(
+                    button(
+                        "delete-legacy",
+                        Some(IconName::Trash),
+                        if self.cleaning { "Deleting…" } else { "Delete it" },
+                        Look::Dark,
+                    )
+                    .flex_shrink_0()
+                    .when(!self.cleaning, |d| {
+                        d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.delete_legacy(cx)))
+                    }),
+                )
+                .into_any_element(),
+        )
     }
 
     fn toggle(
@@ -698,8 +769,10 @@ impl Render for SettingsView {
             ))
             .when(!has_tray, |d| d.child(muted("Tray icon unavailable: closing the window will quit the app.", cx)));
 
+        let legacy = self.render_legacy_notice(cx);
         let data = card(cx)
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Your data"))
+            .children(legacy)
             .child(muted(
                 "Everything is stored only on this PC. Export an encrypted backup before uninstalling, and import \
                  it later to restore.",

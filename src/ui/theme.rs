@@ -15,6 +15,8 @@ pub const TEXT_DIM: u32 = 0xB3B3B3;
 pub const TEXT_MUTED: u32 = 0x808080;
 pub const ACCENT: u32 = 0x8A5CF5;
 pub const ACCENT_HOVER: u32 = 0x9B73F7;
+/// Warnings that aren't errors: late habit ticks, missing Pocket files.
+pub const ORANGE: u32 = 0xE07A1F;
 pub const SCRIM: u32 = 0x000000A6; // rgba
 
 pub const FONT: &str = "Bahnschrift";

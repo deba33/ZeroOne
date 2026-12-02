@@ -1,6 +1,6 @@
 //! Reminders tab: a timeline of upcoming reminders grouped by day (left) and a
-//! quick add / edit panel (right). Task reminders from ToDo appear in the
-//! timeline too, read-only, with a link back to the task.
+//! quick add / edit panel (right). Task reminders from ToDo and daily habit
+//! reminders appear in the timeline too, read-only, with a link back.
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -14,6 +14,7 @@ use gpui_kit::*;
 
 use super::calendar::{Calendar, first_of_month};
 use super::theme::{self as th, c};
+use crate::habit::Habit;
 use crate::model::{
     Priority, Recurrence, Reminder, Timestamp, Todo, format_time_min, is_partial_time, now_ts, parse_time_min,
     reminder_label, to_local, today,
@@ -56,25 +57,28 @@ fn recurrence_index(r: Recurrence) -> usize {
 enum Item {
     Standalone(Reminder),
     Task(Todo, Timestamp),
+    /// A habit's daily reminder, at its next time.
+    Habit(Habit, Timestamp),
 }
 
 impl Item {
     fn at(&self) -> Timestamp {
         match self {
             Item::Standalone(r) => r.remind_at,
-            Item::Task(_, at) => *at,
+            Item::Task(_, at) | Item::Habit(_, at) => *at,
         }
     }
     fn key(&self) -> String {
         match self {
             Item::Standalone(r) => r.id.clone(),
             Item::Task(t, _) => format!("task-{}", t.id),
+            Item::Habit(h, _) => format!("habit-{}", h.id),
         }
     }
     fn active(&self) -> bool {
         match self {
             Item::Standalone(r) => r.enabled,
-            Item::Task(..) => true,
+            Item::Task(..) | Item::Habit(..) => true,
         }
     }
 }
@@ -125,6 +129,7 @@ pub struct RemindersView {
     calendar_month: NaiveDate,
     calendar_closed_at: Option<Instant>,
     open_task: Box<dyn Fn(NaiveDate, &mut Window, &mut App)>,
+    open_habits: Box<dyn Fn(&mut Window, &mut App)>,
     _subs: Vec<Subscription>,
     _ticker: Task<()>,
 }
@@ -132,6 +137,7 @@ pub struct RemindersView {
 impl RemindersView {
     pub fn new(
         open_task: Box<dyn Fn(NaiveDate, &mut Window, &mut App)>,
+        open_habits: Box<dyn Fn(&mut Window, &mut App)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -199,6 +205,7 @@ impl RemindersView {
             calendar_month: first_of_month(date),
             calendar_closed_at: None,
             open_task,
+            open_habits,
             _subs: subs,
             _ticker: ticker,
         }
@@ -350,10 +357,19 @@ impl RemindersView {
                     .map(Item::Standalone)
                     .collect();
                 v.extend(s.pending_task_reminders().into_iter().map(|(t, at)| Item::Task(t, at)));
+                v.extend(s.pending_habit_reminders().into_iter().map(|(h, at)| Item::Habit(h, at)));
                 v
             }
             Filter::Repeating => {
-                s.reminders.iter().filter(|r| r.recurrence != Recurrence::None).cloned().map(Item::Standalone).collect()
+                let mut v: Vec<Item> = s
+                    .reminders
+                    .iter()
+                    .filter(|r| r.recurrence != Recurrence::None)
+                    .cloned()
+                    .map(Item::Standalone)
+                    .collect();
+                v.extend(s.pending_habit_reminders().into_iter().map(|(h, at)| Item::Habit(h, at)));
+                v
             }
             Filter::Off => s.reminders.iter().filter(|r| !r.enabled).cloned().map(Item::Standalone).collect(),
         };
@@ -370,7 +386,8 @@ impl RemindersView {
         let now = now_ts();
         let standalone = s.reminders.iter().filter(|r| r.enabled).map(|r| (r.id.clone(), r.remind_at));
         let tasks = s.pending_task_reminders().into_iter().map(|(t, at)| (format!("task-{}", t.id), at));
-        standalone.chain(tasks).filter(|(_, at)| *at >= now).min_by_key(|(_, at)| *at)
+        let habits = s.pending_habit_reminders().into_iter().map(|(h, at)| (format!("habit-{}", h.id), at));
+        standalone.chain(tasks).chain(habits).filter(|(_, at)| *at >= now).min_by_key(|(_, at)| *at)
     }
 
     // ---------------------------------------------------------------- list
@@ -589,11 +606,55 @@ impl RemindersView {
                     );
                 (t.title.clone(), meta, actions)
             }
+            Item::Habit(h, at) => {
+                let meta = h_flex()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .gap(px(5.))
+                            .px(px(7.))
+                            .py(px(1.))
+                            .border_1()
+                            .border_color(c(th::ACCENT))
+                            .text_size(px(11.))
+                            .text_color(c(0xB9A2FA))
+                            .child(Icon::new(IconName::Repeat).size(px(11.)))
+                            .child("From Habits"),
+                    )
+                    .child(div().text_size(px(11.)).text_color(c(th::TEXT_MUTED)).child(format!(
+                        "daily at {}  ·  until {}  ·  skipped on ticked days",
+                        h.reminder_min.map(format_time_min).unwrap_or_default(),
+                        h.end().format("%a %-d %b")
+                    )));
+                let actions = h_flex()
+                    .gap(px(14.))
+                    .pr_4()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(c(if is_next { th::ACCENT } else { th::TEXT_MUTED }))
+                            .when(is_next, |d| d.font_weight(FontWeight::BOLD))
+                            .child(countdown(*at, now)),
+                    )
+                    .child(
+                        h_flex()
+                            .id(SharedString::from(format!("open-habit-{}", h.id)))
+                            .gap_1()
+                            .text_xs()
+                            .cursor_pointer()
+                            .text_color(c(th::TEXT_DIM))
+                            .hover(|d| d.text_color(c(th::TEXT)))
+                            .child("Open habit")
+                            .child(Icon::new(IconName::ChevronRight).size(px(12.)))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| (this.open_habits)(window, cx))),
+                    );
+                (h.name.clone(), meta, actions)
+            }
         };
 
         let editable = match item {
             Item::Standalone(r) => Some(r.clone()),
-            Item::Task(..) => None,
+            Item::Task(..) | Item::Habit(..) => None,
         };
         let editing_this = self.editing.as_deref() == Some(key.as_str());
         h_flex()
@@ -862,7 +923,9 @@ impl Render for RemindersView {
         let next = self.next_up(cx);
         let active = {
             let s = self.store.read(cx);
-            s.reminders.iter().filter(|r| r.enabled).count() + s.pending_task_reminders().len()
+            s.reminders.iter().filter(|r| r.enabled).count()
+                + s.pending_task_reminders().len()
+                + s.pending_habit_reminders().len()
         };
 
         h_flex()

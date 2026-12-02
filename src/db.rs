@@ -12,9 +12,10 @@ use chrono::NaiveDate;
 use rusqlite::{Connection, MAIN_DB, OptionalExtension, Row, params};
 
 use crate::crypto::{SecretKey, VAULT_MAGIC, atomic_write};
+use crate::habit::{Habit, HabitTick};
 use crate::model::*;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// Where and with which key the in-memory database is saved.
 struct VaultTarget {
@@ -188,6 +189,42 @@ impl Db {
                 "#,
             )?;
         }
+        if version < 3 {
+            // Phase 2: habits with their daily ticks, and Pocket items.
+            tx.execute_batch(
+                r#"
+                CREATE TABLE IF NOT EXISTS habits (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    start_date TEXT NOT NULL,
+                    days INTEGER NOT NULL,
+                    reminder_min INTEGER,
+                    reminder_fired_on TEXT,
+                    closed_incomplete INTEGER NOT NULL DEFAULT 0,
+                    restarted_from TEXT,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS habit_ticks (
+                    habit_id TEXT NOT NULL REFERENCES habits(id) ON DELETE CASCADE,
+                    date TEXT NOT NULL,
+                    ticked_at INTEGER NOT NULL,
+                    PRIMARY KEY (habit_id, date)
+                );
+                CREATE TABLE IF NOT EXISTS pocket_items (
+                    id TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    category TEXT NOT NULL DEFAULT '',
+                    content TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_pocket_created ON pocket_items(created_at);
+                "#,
+            )?;
+        }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         Ok(())
@@ -294,6 +331,66 @@ impl Db {
         self.persist()
     }
 
+    // ---------- habits ----------
+
+    pub fn list_habits(&self) -> Result<Vec<Habit>> {
+        let mut st = self.conn.prepare(&format!("SELECT {HABIT_COLS} FROM habits ORDER BY start_date, created_at"))?;
+        let rows = st.query_map([], habit_from_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn upsert_habit(&self, h: &Habit) -> Result<()> {
+        upsert_habit(&self.conn, h)?;
+        self.persist()
+    }
+
+    /// Deletes the habit and its ticks.
+    pub fn delete_habit(&self, id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM habits WHERE id=?1", [id])?;
+        self.persist()
+    }
+
+    pub fn list_habit_ticks(&self) -> Result<Vec<HabitTick>> {
+        let mut st = self.conn.prepare("SELECT habit_id,date,ticked_at FROM habit_ticks ORDER BY habit_id, date")?;
+        let rows = st.query_map([], |r| {
+            Ok(HabitTick { habit_id: r.get(0)?, date: parse_date(&r.get::<_, String>(1)?), ticked_at: r.get(2)? })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Tick (`Some(when)`) or untick (`None`) one day of a habit.
+    pub fn set_habit_tick(&self, habit_id: &str, date: NaiveDate, ticked_at: Option<Timestamp>) -> Result<()> {
+        match ticked_at {
+            Some(at) => upsert_tick(&self.conn, &HabitTick { habit_id: habit_id.into(), date, ticked_at: at })?,
+            None => {
+                self.conn.execute(
+                    "DELETE FROM habit_ticks WHERE habit_id=?1 AND date=?2",
+                    params![habit_id, date_str(date)],
+                )?;
+            }
+        }
+        self.persist()
+    }
+
+    // ---------- pocket ----------
+
+    /// Newest first.
+    pub fn list_pocket(&self) -> Result<Vec<PocketItem>> {
+        let mut st = self.conn.prepare(&format!("SELECT {POCKET_COLS} FROM pocket_items ORDER BY created_at DESC"))?;
+        let rows = st.query_map([], pocket_from_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn upsert_pocket(&self, p: &PocketItem) -> Result<()> {
+        upsert_pocket(&self.conn, p)?;
+        self.persist()
+    }
+
+    pub fn delete_pocket(&self, id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM pocket_items WHERE id=?1", [id])?;
+        self.persist()
+    }
+
     // ---------- settings ----------
 
     pub fn load_settings(&self) -> Result<Settings> {
@@ -310,13 +407,17 @@ impl Db {
     // ---------- bulk (export / import) ----------
 
     pub fn snapshot(&self) -> Result<crate::export::Backup> {
-        Ok(crate::export::Backup::new(
+        let mut b = crate::export::Backup::new(
             self.list_todos()?,
             self.list_subtasks()?,
             self.list_sessions()?,
             self.list_reminders()?,
             self.load_settings()?,
-        ))
+        );
+        b.habits = self.list_habits()?;
+        b.habit_ticks = self.list_habit_ticks()?;
+        b.pocket_items = self.list_pocket()?;
+        Ok(b)
     }
 
     /// Apply a backup. `replace` wipes everything first; otherwise rows are
@@ -326,7 +427,8 @@ impl Db {
         let tx = self.conn.transaction()?;
         if replace {
             tx.execute_batch(
-                "DELETE FROM pomodoro_sessions; DELETE FROM reminders; DELETE FROM subtasks; DELETE FROM todos; DELETE FROM settings;",
+                "DELETE FROM pomodoro_sessions; DELETE FROM reminders; DELETE FROM subtasks; DELETE FROM todos;
+                 DELETE FROM habit_ticks; DELETE FROM habits; DELETE FROM pocket_items; DELETE FROM settings;",
             )?;
         }
         for t in &b.todos {
@@ -369,6 +471,29 @@ impl Db {
             }
             upsert_session(&tx, &s)?;
         }
+        for h in &b.habits {
+            let existing: Option<i64> =
+                tx.query_row("SELECT updated_at FROM habits WHERE id=?1", [&h.id], |r| r.get(0)).optional()?;
+            if existing.is_none_or(|u| h.updated_at >= u) {
+                upsert_habit(&tx, h)?;
+            }
+        }
+        for t in &b.habit_ticks {
+            let parent_exists: bool = tx
+                .query_row("SELECT 1 FROM habits WHERE id=?1", [&t.habit_id], |_| Ok(true))
+                .optional()?
+                .unwrap_or(false);
+            if parent_exists {
+                upsert_tick(&tx, t)?;
+            }
+        }
+        for p in &b.pocket_items {
+            let existing: Option<i64> =
+                tx.query_row("SELECT updated_at FROM pocket_items WHERE id=?1", [&p.id], |r| r.get(0)).optional()?;
+            if existing.is_none_or(|u| p.updated_at >= u) {
+                upsert_pocket(&tx, p)?;
+            }
+        }
         if replace {
             save_settings(&tx, &b.settings)?;
         }
@@ -386,6 +511,10 @@ impl Db {
         Ok(Some(bak))
     }
 }
+
+const HABIT_COLS: &str =
+    "id,name,start_date,days,reminder_min,reminder_fired_on,closed_incomplete,restarted_from,created_at,updated_at";
+const POCKET_COLS: &str = "id,kind,name,description,category,content,created_at,updated_at";
 
 fn date_str(d: NaiveDate) -> String {
     d.format("%Y-%m-%d").to_string()
@@ -463,6 +592,52 @@ fn upsert_reminder(conn: &Connection, r: &Reminder) -> Result<()> {
     Ok(())
 }
 
+fn upsert_habit(conn: &Connection, h: &Habit) -> Result<()> {
+    conn.execute(
+        &format!(
+            "INSERT INTO habits ({HABIT_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+             ON CONFLICT(id) DO UPDATE SET name=excluded.name, start_date=excluded.start_date, days=excluded.days,
+               reminder_min=excluded.reminder_min, reminder_fired_on=excluded.reminder_fired_on,
+               closed_incomplete=excluded.closed_incomplete, restarted_from=excluded.restarted_from,
+               created_at=excluded.created_at, updated_at=excluded.updated_at"
+        ),
+        params![
+            h.id,
+            h.name,
+            date_str(h.start),
+            h.days,
+            h.reminder_min,
+            h.reminder_fired_on.map(date_str),
+            h.closed_incomplete,
+            h.restarted_from,
+            h.created_at,
+            h.updated_at
+        ],
+    )?;
+    Ok(())
+}
+
+fn upsert_tick(conn: &Connection, t: &HabitTick) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO habit_ticks (habit_id,date,ticked_at) VALUES (?1,?2,?3)",
+        params![t.habit_id, date_str(t.date), t.ticked_at],
+    )?;
+    Ok(())
+}
+
+fn upsert_pocket(conn: &Connection, p: &PocketItem) -> Result<()> {
+    conn.execute(
+        &format!(
+            "INSERT INTO pocket_items ({POCKET_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+             ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, name=excluded.name, description=excluded.description,
+               category=excluded.category, content=excluded.content, created_at=excluded.created_at,
+               updated_at=excluded.updated_at"
+        ),
+        params![p.id, p.kind.as_str(), p.name, p.description, p.category, p.content, p.created_at, p.updated_at],
+    )?;
+    Ok(())
+}
+
 fn save_settings(conn: &Connection, s: &Settings) -> Result<()> {
     conn.execute("INSERT OR REPLACE INTO settings (key,value) VALUES ('app', ?1)", [serde_json::to_string(s)?])?;
     Ok(())
@@ -527,6 +702,34 @@ fn reminder_from_row(r: &Row) -> rusqlite::Result<Reminder> {
         last_fired_at: r.get(8)?,
         created_at: r.get(9)?,
         updated_at: r.get(10)?,
+    })
+}
+
+fn habit_from_row(r: &Row) -> rusqlite::Result<Habit> {
+    Ok(Habit {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        start: parse_date(&r.get::<_, String>(2)?),
+        days: r.get(3)?,
+        reminder_min: r.get(4)?,
+        reminder_fired_on: r.get::<_, Option<String>>(5)?.map(|s| parse_date(&s)),
+        closed_incomplete: r.get(6)?,
+        restarted_from: r.get(7)?,
+        created_at: r.get(8)?,
+        updated_at: r.get(9)?,
+    })
+}
+
+fn pocket_from_row(r: &Row) -> rusqlite::Result<PocketItem> {
+    Ok(PocketItem {
+        id: r.get(0)?,
+        kind: PocketKind::parse(&r.get::<_, String>(1)?),
+        name: r.get(2)?,
+        description: r.get(3)?,
+        category: r.get(4)?,
+        content: r.get(5)?,
+        created_at: r.get(6)?,
+        updated_at: r.get(7)?,
     })
 }
 
@@ -622,6 +825,58 @@ mod tests {
         let s = Settings { focus_minutes: 50, ..Default::default() };
         db.save_settings(&s).unwrap();
         assert_eq!(db.load_settings().unwrap().focus_minutes, 50);
+    }
+
+    #[test]
+    fn habits_with_ticks() {
+        let db = Db::open_in_memory().unwrap();
+        let mut h = Habit::new("walk", day(), 21);
+        h.reminder_min = Some(420);
+        h.reminder_fired_on = Some(day());
+        db.upsert_habit(&h).unwrap();
+        let next = day().succ_opt().unwrap();
+        db.set_habit_tick(&h.id, day(), Some(100)).unwrap();
+        db.set_habit_tick(&h.id, next, Some(200)).unwrap();
+        db.set_habit_tick(&h.id, next, None).unwrap();
+        assert_eq!(db.list_habits().unwrap(), vec![h.clone()]);
+        assert_eq!(
+            db.list_habit_ticks().unwrap(),
+            vec![HabitTick { habit_id: h.id.clone(), date: day(), ticked_at: 100 }]
+        );
+        db.delete_habit(&h.id).unwrap();
+        assert!(db.list_habit_ticks().unwrap().is_empty());
+    }
+
+    #[test]
+    fn pocket_items_newest_first() {
+        let db = Db::open_in_memory().unwrap();
+        let mut a = PocketItem::new(PocketKind::Text, "notes", "x".repeat(POCKET_TEXT_MAX));
+        a.created_at = 10;
+        let mut b = PocketItem::new(PocketKind::File, "tax", r"D:\Docs\tax.pdf");
+        b.created_at = 20;
+        b.category = "Finance".into();
+        db.upsert_pocket(&a).unwrap();
+        db.upsert_pocket(&b).unwrap();
+        assert_eq!(db.list_pocket().unwrap(), vec![b.clone(), a]);
+        db.delete_pocket(&b.id).unwrap();
+        assert_eq!(db.list_pocket().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn migrates_v2_to_v3() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.conn
+            .execute_batch(
+                "DROP TABLE habit_ticks; DROP TABLE habits; DROP TABLE pocket_items; PRAGMA user_version = 2;",
+            )
+            .unwrap();
+        db.upsert_todo(&Todo::new("kept", day())).unwrap();
+        db.migrate().unwrap();
+        assert_eq!(db.list_todos().unwrap().len(), 1);
+        db.upsert_habit(&Habit::new("new table", day(), 7)).unwrap();
+        db.upsert_pocket(&PocketItem::new(PocketKind::Link, "x", "https://example.com")).unwrap();
+        let v: i64 = db.conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
     }
 
     #[test]

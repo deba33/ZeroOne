@@ -1,4 +1,8 @@
 pub mod calendar;
+pub mod habit_modal;
+pub mod habits_view;
+pub mod pocket_modal;
+pub mod pocket_view;
 pub mod pomodoro_view;
 pub mod reminders_view;
 pub mod root;
